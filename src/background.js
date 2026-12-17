@@ -10,7 +10,11 @@ const { fail } = policy;
 const dnr = browser.declarativeNetRequest;
 
 let state = null;
-const ready = storage.load().then((s) => (state = s));
+const ready = storage.load().then(async (s) => {
+  state = s;
+  await i18n.loadLocale(s.language);
+  return s;
+});
 
 // Changes written elsewhere (or by an older copy of this page) are re-validated on the way in.
 browser.storage.onChanged.addListener((changes, area) => {
@@ -26,6 +30,7 @@ function replaceState(next) {
   const changed = (key) => JSON.stringify(state[key]) !== JSON.stringify(next[key]);
   const runChanged = changed("pomodoroRun");
   const rulesChanged = ["enabled", "mode", "blocklist", "allowlist", "alwaysList", "schedule", "timerEnd"].some(changed);
+  if (changed("language")) i18n.loadLocale(next.language).catch(() => {});
   state = next;
   if (runChanged) onPomodoroTick();
   if (runChanged || rulesChanged) {
@@ -238,6 +243,7 @@ async function applyUpdate(patch, password, unlock) {
   if (!Object.keys(clean).length) return publicState();
   if (!policy.isTightening(clean, state)) await assertUnlocked(password, unlock);
   await commit(clean);
+  if ("language" in clean) await i18n.loadLocale(clean.language);
   return publicState();
 }
 

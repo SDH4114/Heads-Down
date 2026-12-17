@@ -63,6 +63,7 @@
       schedule: state.schedule,
       scheduleEnd: scheduleEnd(state, now),
       blockNote: state.blockNote,
+      language: state.language,
       hasPassword: Boolean(state.passwordHash),
       challengeLock: Boolean(state.challengeLock) && !state.passwordHash,
       timerEnd: timerOn(state, now) ? state.timerEnd : null,
@@ -109,6 +110,10 @@
       const note = patch.blockNote.trim();
       if (note.length > NOTE_MAX) fail("errNoteLong", NOTE_MAX);
       clean.blockNote = note;
+    }
+    if ("language" in patch) {
+      if (patch.language !== "auto" && !Object.hasOwn(i18n.SUPPORTED, patch.language)) fail("errUnknownLanguage");
+      clean.language = patch.language;
     }
     return clean;
   }
@@ -158,7 +163,7 @@
       if (key === "enabled") return value === true;
       if (key === "blocklist" || key === "alwaysList") return state[key].every((d) => value.includes(d));
       if (key === "schedule") return scheduleTightens(value, state.schedule);
-      if (key === "blockNote") return true;
+      if (key === "blockNote" || key === "language") return true;
       return false;
     });
   }

@@ -182,6 +182,7 @@ button.block, button.grow { white-space: normal; text-align: center; }
 input[type="text"],
 input[type="password"],
 input[type="number"],
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -192,9 +193,9 @@ textarea {
   border-radius: var(--r-sm);
   transition: border-color 0.15s var(--ease);
 }
-input:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: var(--fg); }
+input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: var(--fg); }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
-input:focus-visible, textarea:focus-visible { outline-offset: 0; border-color: var(--focus); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; border-color: var(--focus); }
 
 input[type="number"] {
   width: 80px;
@@ -214,7 +215,7 @@ textarea {
   line-height: 1.55;
 }
 
-input:disabled, textarea:disabled { background: var(--surface-2); color: var(--muted); cursor: not-allowed; }
+input:disabled, select:disabled, textarea:disabled { background: var(--surface-2); color: var(--muted); cursor: not-allowed; }
 
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 

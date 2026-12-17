@@ -2,13 +2,14 @@
 // Browser global (FG.storage) and Node module (for testing `sanitize`).
 (function (root) {
   const isNode = typeof module !== "undefined" && module.exports;
-  const { matcher, lock, pomodoro, schedule, stats } = isNode
+  const { matcher, lock, pomodoro, schedule, stats, i18n } = isNode
     ? {
         matcher: require("./matcher.js"),
         lock: require("./lock.js"),
         pomodoro: require("./pomodoro.js"),
         schedule: require("./schedule.js"),
         stats: require("./stats.js"),
+        i18n: require("./i18n.js"),
       }
     : root.FG;
 
@@ -25,6 +26,7 @@
     alwaysList: [], // blocked all the time, whatever else is on
     schedule: schedule.DEFAULTS, // weekly time ranges that block with the main rules
     blockNote: "", // the user's own line on the block page
+    language: "auto", // "auto" (browser UI locale) or one of FG.i18n.LOCALES
     challengeLock: false, // "pause" protection: wait or retype a phrase to loosen (not with a password)
     stats: stats.EMPTY,
     passwordHash: null,
@@ -61,6 +63,7 @@
       alwaysList: matcher.salvageList(s.alwaysList),
       schedule: schedule.salvageSchedule(s.schedule),
       blockNote: typeof s.blockNote === "string" ? s.blockNote.slice(0, 280) : "",
+      language: i18n.normalizeLocale(s.language),
       challengeLock: s.challengeLock === true,
       stats: stats.sanitizeStats(s.stats),
       passwordHash: null,

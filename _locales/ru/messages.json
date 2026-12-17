@@ -217,5 +217,10 @@
   "stScheduled": { "message": "Расписание" },
   "stAlways": { "message": "Всегда заблокирован" },
   "reasonAlways": { "message": "заблокирован всегда." },
-  "reasonSchedule": { "message": "заблокирован по расписанию." }
+  "reasonSchedule": { "message": "заблокирован по расписанию." },
+
+  "errUnknownLanguage": { "message": "Неизвестный язык." },
+  "cardLanguage": { "message": "Язык" },
+  "hintLanguage": { "message": "Язык интерфейса и уведомлений." },
+  "langAuto": { "message": "Как в браузере ($1)" }
 }

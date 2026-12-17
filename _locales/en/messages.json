@@ -217,5 +217,10 @@
   "stScheduled": { "message": "Schedule" },
   "stAlways": { "message": "Always blocked" },
   "reasonAlways": { "message": "is always blocked." },
-  "reasonSchedule": { "message": "is blocked by your schedule." }
+  "reasonSchedule": { "message": "is blocked by your schedule." },
+
+  "errUnknownLanguage": { "message": "Unknown language." },
+  "cardLanguage": { "message": "Language" },
+  "hintLanguage": { "message": "Language of the interface and notifications." },
+  "langAuto": { "message": "Same as browser ($1)" }
 }

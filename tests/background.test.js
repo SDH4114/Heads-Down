@@ -112,6 +112,11 @@ async function boot(initial, tabs, clock = makeClock(), configure = () => {}) {
     URL,
     TextEncoder,
     console: { ...console, warn: (...args) => warnings.push(args), error: (...args) => errors.push(args) },
+    fetch: async (url) => {
+      const m = String(url).match(/(_locales\/[^/]+\/messages\.json)$/);
+      if (!m) return { ok: false };
+      return { ok: true, json: async () => JSON.parse(fs.readFileSync(path.join(ROOT, m[1]), "utf8")) };
+    },
     Date: clock.Date,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
@@ -1074,4 +1079,14 @@ test("chromium: if the browser rejects the path rules, the domain rules still ap
   await settle();
   assert.ok(dnrMatch(b.dnr.rules, "https://youtube.com/"), "focus applied despite the rejected path rule");
   assert.equal(b.errors.length, 1);
+});
+
+test("language setting switches background locale and works during locks", async () => {
+  const b = await boot({ schemaVersion: 2, enabled: true, blocklist: ["youtube.com"], timerEnd: Date.now() + 60_000 });
+  const setPass = await b.send("update", { patch: { language: "az" } });
+  assert.equal(setPass.ok, true);
+  assert.equal(setPass.state.language, "az");
+  const blocked = await b.send("update", { patch: { enabled: false } });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, "Taymer işləyir. Bitənə qədər ayarlar kilidlidir.");
 });

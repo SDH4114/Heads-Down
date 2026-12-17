@@ -4,13 +4,33 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const ROOT = path.join(__dirname, "..");
-const LOCALES = ["en", "ru"];
+const LOCALES = ["en", "ru", "az", "de", "fr", "ja", "zh_CN"];
 const messages = Object.fromEntries(
   LOCALES.map((l) => [l, JSON.parse(fs.readFileSync(path.join(ROOT, "_locales", l, "messages.json"), "utf8"))])
 );
 const placeholders = (msg) => (msg.match(/\$\d/g) || []).sort().join(",");
+
+for (const next of ["auto", "fr"]) {
+  test(`a delayed locale load cannot override a newer ${next} selection`, async () => {
+    const pending = [];
+    const ctx = vm.createContext({
+      browser: { runtime: { getURL: (url) => url } },
+      fetch: (url) => new Promise((resolve) => pending.push({ url, resolve })),
+    });
+    vm.runInContext(fs.readFileSync(path.join(ROOT, "src/i18n.js"), "utf8"), ctx);
+    const i18n = ctx.FG.i18n;
+    const first = i18n.loadLocale("de");
+    const latest = i18n.loadLocale(next);
+    if (next !== "auto") pending[1].resolve({ ok: true, json: async () => messages[next] });
+    await latest;
+    pending[0].resolve({ ok: true, json: async () => messages.de });
+    assert.equal(await first, false);
+    assert.equal(i18n.activeLocale(), next);
+  });
+}
 
 function sourceFiles(dir, ext) {
   return fs
@@ -19,13 +39,16 @@ function sourceFiles(dir, ext) {
     .map((f) => fs.readFileSync(path.join(ROOT, dir, f), "utf8"));
 }
 
-test("en and ru have the same keys", () => {
-  assert.deepEqual(Object.keys(messages.ru).sort(), Object.keys(messages.en).sort());
+test("all locales have the same keys as en", () => {
+  const enKeys = Object.keys(messages.en).sort();
+  for (const l of LOCALES) assert.deepEqual(Object.keys(messages[l]).sort(), enKeys, l);
 });
 
 test("translations keep the same placeholders", () => {
-  for (const [key, { message }] of Object.entries(messages.en)) {
-    assert.equal(placeholders(messages.ru[key].message), placeholders(message), key);
+  for (const l of LOCALES) {
+    for (const [key, { message }] of Object.entries(messages.en)) {
+      assert.equal(placeholders(messages[l][key].message), placeholders(message), `${l}:${key}`);
+    }
   }
 });
 

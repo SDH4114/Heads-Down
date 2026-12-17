@@ -37,7 +37,8 @@ class Element {
   }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
-  setAttribute() {}
+  setAttribute(name, value) { (this.attributes ||= {})[name] = value; }
+  getAttribute(name) { return this.attributes?.[name]; }
   focus() {}
   select() {}
   showModal() { this.open = true; }
@@ -45,12 +46,13 @@ class Element {
   remove() { this.removed = true; }
 }
 
-function load(page, onMessage, tabUrl = "https://example.com") {
+function load(page, onMessage, tabUrl = "https://example.com", configure = () => {}) {
   const elements = Object.fromEntries([...ui(page + ".html").matchAll(/id="([^"]+)"/g)].map((m) => [m[1], new Element()]));
   const radios = { mode: ["blocklist", "allowlist"], "pomo-rules": ["custom", "main"] };
   const radioEls = Object.fromEntries(Object.entries(radios).map(([name, values]) => [name, Object.fromEntries(values.map((v) => [v, new Element("input")]))]));
   const document = new Element("document");
   document.body = new Element("body");
+  document.documentElement = new Element("html");
   document.createElement = (tag) => new Element(tag);
   document.getElementById = (id) => elements[id];
   document.querySelectorAll = () => [];
@@ -76,6 +78,7 @@ function load(page, onMessage, tabUrl = "https://example.com") {
     setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}, confirm: () => true,
     location: { hash: "", pathname: "/ui/" + page + ".html" }, history: { replaceState() {} }, Intl, crypto,
   });
+  configure(ctx);
   for (const file of ["schedule.js", "challenge.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", file), "utf8"), ctx);
   }
@@ -88,6 +91,39 @@ const state = () => ({ enabled: false, mode: "blocklist", blocklist: [], allowli
   alwaysList: [], schedule: { enabled: false, windows: [] }, scheduleEnd: null, blockNote: "", challengeLock: false,
   timerMinutes: 50, now: Date.now(), hasPassword: false, pomodoroStatus: null,
   pomodoro: { workMin: 25, shortMin: 5, longMin: 20, cycles: 4, useMainRules: false, blocklist: [] } });
+
+test("changing language translates existing schedule rows and preserves unsaved edits", async () => {
+  const saved = state();
+  saved.language = "auto";
+  saved.schedule.windows = [{ days: [1], start: 600, end: 660 }];
+  const readLocale = (lang) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", "_locales", lang, "messages.json"), "utf8"));
+  const en = readLocale("en");
+  const de = readLocale("de");
+  const { elements: el } = load("options", async (msg) => {
+    if (msg.type === "update") Object.assign(saved, msg.patch);
+    return { ok: true, state: saved };
+  }, undefined, (ctx) => {
+    ctx.browser.i18n = { getMessage: (key) => key === "@@ui_locale" ? "en" : en[key]?.message || "", getUILanguage: () => "en" };
+    ctx.fetch = async (url) => ({ ok: true, json: async () => readLocale(url.match(/_locales\/([^/]+)\//)[1]) });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src/i18n.js"), "utf8"), ctx);
+  });
+  await flush();
+  const row = el["schedule-rows"].children[0];
+  const monday = row.children[0].children[0];
+  monday.children[0].checked = false;
+  row.children[1].value = "09:15";
+  el.blocklist.value = "unsaved.test";
+  el.language.value = "de";
+  await el.language.fire("change");
+  assert.equal(el["schedule-rows"].children[0], row);
+  assert.equal(monday.children[1].textContent, new Intl.DateTimeFormat("de", { weekday: "short" }).format(new Date(2024, 0, 8)));
+  assert.equal(row.children[4].textContent, de.btnRemove.message);
+  assert.equal(row.children[1].getAttribute("aria-label"), de.lblFrom.message);
+  assert.equal(row.children[3].getAttribute("aria-label"), de.lblTo.message);
+  assert.equal(monday.children[0].checked, false);
+  assert.equal(row.children[1].value, "09:15");
+  assert.equal(el.blocklist.value, "unsaved.test");
+});
 
 for (const [id, value, next] of [["blocklist", "first.com", "later.com"], ["pomo-work", "30", "40"]]) {
   test(`save preserves ${id} edits made while its request is pending`, async () => {

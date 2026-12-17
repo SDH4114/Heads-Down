@@ -42,6 +42,9 @@ async function update() {
   counted = true;
   const state = await send("check", { url: target, hit });
   if (mine !== generation) return;
+  await syncLocale(state.language);
+  if (mine !== generation) return;
+  if (!host) $("host").textContent = t("thisSite");
   const blocked = Boolean(state.reason);
   const [kind, pillKey, reasonKey] = blocked ? REASONS[state.reason] : ["off", "stNotBlocked", "reasonFree"];
 

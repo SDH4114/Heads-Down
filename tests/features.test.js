@@ -217,3 +217,11 @@ test("path entries are limited in length and number per list", () => {
   assert.equal(policy.validatePatch({ alwaysList: many.slice(0, 300) }).alwaysList.length, 300);
   assert.equal(matcher.salvageList([...many, "y.com"]).length, 301, "stored data keeps 300 paths and every domain");
 });
+
+test("language setting validation, tightening and sanitization", () => {
+  assert.equal(policy.isTightening({ language: "az" }, base()), true);
+  assert.deepEqual(policy.validatePatch({ language: "zh_CN" }), { language: "zh_CN" });
+  assert.throws(() => policy.validatePatch({ language: "xx" }), (e) => e.code === "errUnknownLanguage");
+  assert.equal(storage.sanitize({ language: "ja" }, local(14, 10)).state.language, "ja");
+  assert.equal(storage.sanitize({ language: "unknown" }, local(14, 10)).state.language, "auto");
+});

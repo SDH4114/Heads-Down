@@ -75,6 +75,7 @@ function scheduleRow(w) {
   row.className = "sched-row";
   const days = document.createElement("div");
   days.className = "days";
+  const dayLabels = [];
   const dayInputs = WEEK_ORDER.map((day) => {
     const label = document.createElement("label");
     label.className = "day";
@@ -85,6 +86,7 @@ function scheduleRow(w) {
     input.dataset.day = day;
     const span = document.createElement("span");
     span.textContent = weekdayName(day);
+    dayLabels.push(span);
     label.append(input, span);
     days.append(label);
     return input;
@@ -117,7 +119,7 @@ function scheduleRow(w) {
   const remove = document.createElement("button");
   remove.className = "ghost sm lockable";
   remove.textContent = t("btnRemove");
-  const entry = { row, dayInputs, start, end, remove };
+  const entry = { row, dayInputs, dayLabels, start, end, remove };
   remove.addEventListener("click", () => {
     scheduleRows = scheduleRows.filter((r) => r !== entry);
     row.remove();
@@ -128,6 +130,13 @@ function scheduleRow(w) {
 }
 
 function renderScheduleRows() {
+  // Update captions in place so language changes preserve incomplete time edits.
+  for (const r of scheduleRows) {
+    r.dayLabels.forEach((label, i) => (label.textContent = weekdayName(WEEK_ORDER[i])));
+    r.start.setAttribute("aria-label", t("lblFrom"));
+    r.end.setAttribute("aria-label", t("lblTo"));
+    r.remove.textContent = t("btnRemove");
+  }
   $("schedule-rows").replaceChildren(...scheduleRows.map((r) => r.row));
   $("schedule-empty").classList.toggle("hidden", scheduleRows.length > 0);
   $("schedule-add").disabled = Boolean(state && state.timerEnd) || scheduleRows.length >= SCHED.MAX_WINDOWS;
@@ -213,6 +222,7 @@ function renderStatus() {
   $("schedule-now").textContent = state.scheduleEnd
     ? t("scheduleActiveUntil", SCHED.toTime(new Date(state.scheduleEnd).getHours() * 60 + new Date(state.scheduleEnd).getMinutes()))
     : "";
+  $("language").value = state.language || "auto";
 
   // The lock timer freezes the main settings and the password; Pomodoro settings stay editable.
   for (const el of document.querySelectorAll(".lockable")) el.disabled = timerOn;
@@ -242,6 +252,10 @@ function renderStatus() {
 
 async function refresh() {
   state = await send("getState");
+  if (await syncLocale(state.language)) {
+    populateLanguageSelect();
+    updatePresetLabels();
+  }
   renderStatus();
   refreshStats().catch(() => {});
 }
@@ -498,6 +512,7 @@ const presetInputs = PRESETS.map(([key, sites]) => {
   const input = document.createElement("input");
   input.type = "checkbox";
   const name = document.createElement("span");
+  name.dataset.i18n = key;
   name.textContent = t(key);
   label.append(input, name);
   const details = document.createElement("details");
@@ -513,8 +528,12 @@ const presetInputs = PRESETS.map(([key, sites]) => {
   details.append(summary, list);
   chip.append(label, details);
   $("presets").append(chip);
-  return { input, sites };
+  return { input, sites, summary };
 });
+
+function updatePresetLabels() {
+  for (const p of presetInputs) p.summary.textContent = t("presetSites", p.sites.length);
+}
 
 const pickedSites = () => presetInputs.filter((p) => p.input.checked).flatMap((p) => p.sites);
 
@@ -578,6 +597,43 @@ $("start-timer").addEventListener("click", () => {
   const m = $("minutes").value;
   if (!confirm(t("confirmTimer", m))) return;
   run(() => send("startTimer", { minutes: m }), t("msgTimerStarted"));
+});
+
+// --- Language ---
+function populateLanguageSelect() {
+  const sel = $("language");
+  const current = state ? state.language || "auto" : (FG.i18n.activeLocale ? FG.i18n.activeLocale() : "auto");
+  sel.textContent = "";
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "auto";
+  const browserLang = FG.i18n.localeName ? FG.i18n.localeName(FG.i18n.browserLocale()) : "English";
+  autoOpt.textContent = t("langAuto", browserLang);
+  sel.append(autoOpt);
+  for (const [code, label] of Object.entries(FG.i18n.SUPPORTED || {})) {
+    const opt = document.createElement("option");
+    opt.value = code;
+    opt.textContent = label;
+    sel.append(opt);
+  }
+  sel.value = current;
+}
+
+populateLanguageSelect();
+
+$("language").addEventListener("change", async () => {
+  const language = $("language").value;
+  try {
+    state = await send("update", { patch: { language } });
+    if (await syncLocale(state.language)) {
+      populateLanguageSelect();
+      updatePresetLabels();
+    }
+    renderStatus();
+    refreshStats().catch(() => {});
+    toast(t("msgSaved"));
+  } catch (e) {
+    toast(e.message, true);
+  }
 });
 
 // Settings changed elsewhere (popup, another tab, a phase change): update status and untouched fields.

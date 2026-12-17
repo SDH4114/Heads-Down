@@ -47,6 +47,7 @@ function render() {
 
 async function refresh() {
   state = await send("getState");
+  await syncLocale(state.language);
   render();
   send("getStats")
     .then((s) => ($("today").textContent = t("todayLine", s.today.focusMin, s.today.sessions, s.today.blocked)))

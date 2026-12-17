@@ -233,4 +233,10 @@ function onSettingsChanged(fn) {
   });
 }
 
+async function syncLocale(lang) {
+  if (!FG.i18n.loadLocale || !(await FG.i18n.loadLocale(lang))) return false;
+  FG.i18n.applyI18n(document);
+  return true;
+}
+
 if (typeof document !== "undefined" && document.querySelector) FG.i18n.applyI18n(document);
