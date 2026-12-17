@@ -66,7 +66,7 @@ opts.binary_location = ZEN
 opts.add_argument("-headless")
 opts.set_preference("network.dns.localDomains", ",".join(DOMAINS))
 opts.set_preference(
-    "extensions.webextensions.uuids", json.dumps({"heads-down@local": UUID})
+    "extensions.webextensions.uuids", json.dumps({"headsdown@amikolabs.com": UUID})
 )
 opts.set_preference("browser.sessionstore.resume_from_crash", False)
 # Texts are checked in English; pin the UI locale regardless of the machine's language.
@@ -209,7 +209,8 @@ try:
     check("save bar hidden after discard", not el("savebar").is_displayed())
 
     # 3. One Save stores the lists and the Pomodoro settings together; the focus switch is instant.
-    set_text("blocklist", "https://www.YouTube.com/watch\ntiktok.com")
+    # A full URL keeps its path now (youtube.com/watch), so only the root is typed here.
+    set_text("blocklist", "https://www.YouTube.com/?utm=1\ntiktok.com")
     set_text("pomo-work", "30")
     save()
     check("save ok", msg() == "Saved.", msg())
@@ -662,6 +663,40 @@ try:
     el("pomo-stop").click()
     time.sleep(0.5)
     check("popup stops pomodoro", el("pomo-start").is_displayed(), el("pomo-line").text)
+
+    # 13. Paths and the always-blocked list: blocked with focus off, only below the path.
+    open_options()
+    set_text("always", "example.com/news")
+    save()
+    check(
+        "always list saved",
+        el("always").get_attribute("value") == "example.com/news",
+        msg(),
+    )
+    go(url("example.com", "/news/today"))
+    check("always-blocked path blocked", wait_blocked(), driver.current_url)
+    try:  # the page starts as data-state="focus" until the background answers
+        WebDriverWait(driver, 5).until(
+            lambda d: (
+                d.find_element(By.TAG_NAME, "body").get_attribute("data-state")
+                == "always"
+            )
+        )
+        reason_shown = True
+    except TimeoutException:
+        reason_shown = False
+    check("block page shows the reason", reason_shown)
+    go(url("example.com", "/other"))
+    check("rest of the site open", not is_blocked_now(), driver.current_url)
+
+    # 14. Statistics count the visits to the block page.
+    open_options()
+    WebDriverWait(driver, 5).until(lambda d: el("stat-blocked").text not in ("", "0"))
+    check(
+        "statistics count blocked visits",
+        int(el("stat-blocked").text) >= 1,
+        el("stat-blocked").text,
+    )
 finally:
     driver.quit()
     server.shutdown()

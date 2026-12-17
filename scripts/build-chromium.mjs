@@ -19,6 +19,7 @@ const manifest = {
   name: base.name,
   version: base.version,
   description: base.description,
+  homepage_url: base.homepage_url,
   default_locale: base.default_locale,
   // 116: notifications.create returns a promise. The `browser` alias covers versions before 148.
   minimum_chrome_version: "116",
@@ -33,6 +34,7 @@ const manifest = {
     default_icon: ICONS,
   },
   options_ui: base.options_ui,
+  commands: base.commands,
   // Redirect rules may only send requests to web-accessible pages.
   web_accessible_resources: [{ resources: base.web_accessible_resources, matches: ["<all_urls>"] }],
 };

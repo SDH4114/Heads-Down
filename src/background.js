@@ -2,7 +2,7 @@
 // Rules live in policy.js (pure); this file holds the effects: listeners, tabs, timers, storage.
 // Firefox (MV2) runs it as a persistent background page and blocks with webRequest. Chrome and
 // Edge (MV3) run it as a service worker that can stop at any time and block with declarativeNetRequest.
-const { lock, storage, policy, i18n } = FG;
+const { lock, storage, policy, i18n, challenge, stats } = FG;
 const { t } = i18n;
 const { fail } = policy;
 
@@ -25,7 +25,7 @@ browser.storage.onChanged.addListener((changes, area) => {
 function replaceState(next) {
   const changed = (key) => JSON.stringify(state[key]) !== JSON.stringify(next[key]);
   const runChanged = changed("pomodoroRun");
-  const rulesChanged = ["enabled", "mode", "blocklist", "allowlist", "timerEnd"].some(changed);
+  const rulesChanged = ["enabled", "mode", "blocklist", "allowlist", "alwaysList", "schedule", "timerEnd"].some(changed);
   state = next;
   if (runChanged) onPomodoroTick();
   if (runChanged || rulesChanged) {
@@ -58,21 +58,35 @@ if (!dnr) {
 let rulesSync = Promise.resolve();
 let appliedRules = null; // JSON of the rules this worker last wrote; null after a restart
 
+// Firefox needs no rules (webRequest asks blockReason per request), but still wakes at each
+// boundary: open tabs must be swept when a scheduled time range starts.
 function syncRules() {
-  if (!dnr) return rulesSync;
-  rulesSync = rulesSync
-    .then(async () => {
-      const now = Date.now();
+  rulesSync = rulesSync.then(async () => {
+    const now = Date.now();
+    if (dnr) try {
       const rules = FG.dnr.redirectRules(state, now, browser.runtime.getURL("ui/blocked.html"));
       const json = JSON.stringify(rules);
       if (json !== appliedRules) {
         const old = await dnr.getDynamicRules();
-        await dnr.updateDynamicRules({ removeRuleIds: old.map((r) => r.id), addRules: rules });
+        const removeRuleIds = old.map((r) => r.id);
+        try {
+          await dnr.updateDynamicRules({ removeRuleIds, addRules: rules });
+        } catch (error) {
+          console.error("Path rules were rejected; blocking by domain only:", error);
+          await dnr.updateDynamicRules({ removeRuleIds, addRules: FG.dnr.withoutPaths(rules) });
+        }
         appliedRules = json;
       }
+    } catch (error) {
+      console.error("Could not update blocking rules:", error);
+    }
+    // Scheduled even after a failed update: the wake is also the next retry.
+    try {
       await scheduleWake(now);
-    })
-    .catch((error) => console.error("Could not update blocking rules:", error));
+    } catch (error) {
+      console.error("Could not schedule the next rules update:", error);
+    }
+  });
   return rulesSync;
 }
 
@@ -86,12 +100,22 @@ async function scheduleWake(now) {
   wakeTimer = null;
   const at = FG.dnr.nextChange(state, now);
   if (at) wakeTimer = setTimeout(() => onWake(at), Math.min(2147483647, Math.max(250, at - Date.now() + 250)));
+  if (!dnr) return;
   await browser.alarms.clearAll();
   if (at) await browser.alarms.create(WAKE + at, { when: at + 250 });
 }
 
-function onWake(boundary) {
+// The end of the scheduled block last seen by onWake: a new value means a time range just began,
+// and tabs opened before it must be swept (Pomodoro phase changes sweep in phaseChanged).
+let lastScheduleEnd = null;
+
+async function onWake(boundary) {
   syncRules();
+  const scheduleEnd = policy.scheduleEnd(state, Date.now());
+  if (scheduleEnd !== null && scheduleEnd !== lastScheduleEnd) sweepTabs();
+  lastScheduleEnd = scheduleEnd;
+  creditStats();
+  await announcedLoaded;
   const status = publicState().pomodoroStatus;
   if (status && status.phaseStart >= boundary) phaseChanged(status);
 }
@@ -133,6 +157,13 @@ async function sweepTabs() {
 let phaseTimer = null;
 let lastPhaseKey = null;
 let announcedKey = null; // the phase change last notified, so the timeout and the alarm notify once
+// In Chromium it is also kept in storage.session: a worker that announced a phase by timeout can
+// stop before the alarm for the same boundary fires (alarms may run late), and the fresh worker
+// must not announce it again.
+const session = dnr && browser.storage.session;
+const announcedLoaded = session
+  ? session.get("announcedKey").then((r) => (announcedKey ??= r.announcedKey ?? null), () => {})
+  : Promise.resolve();
 
 const phaseKey = (phase) => `${phase.phase}:${phase.phaseEnd}`;
 
@@ -140,6 +171,7 @@ function phaseChanged(phase) {
   const key = phaseKey(phase);
   if (key === announcedKey) return;
   announcedKey = key;
+  if (session) session.set({ announcedKey: key }).catch(() => {});
   notify(phaseText(phase.phase, state.pomodoroRun));
   sweepTabs();
 }
@@ -161,6 +193,7 @@ function notify(message) {
 function onPomodoroTick() {
   clearTimeout(phaseTimer);
   phaseTimer = null;
+  creditStats();
   const phase = policy.pomodoroStatus(state, Date.now());
   if (!phase) {
     lastPhaseKey = null;
@@ -173,11 +206,19 @@ function onPomodoroTick() {
   phaseTimer = setTimeout(onPomodoroTick, Math.min(2147483647, Math.max(250, phase.phaseEnd - Date.now() + 250)));
 }
 
-async function assertUnlocked(password) {
+// Loosening needs the password if one is set, or a passed pause challenge if that lock is on.
+async function assertUnlocked(password, unlock) {
   for (;;) {
     if (timerOn()) fail("errTimerLocked");
     const { passwordHash, passwordSalt, passwordIterations } = state;
-    if (!passwordHash) return;
+    if (!passwordHash) {
+      if (!state.challengeLock) return;
+      const pending = await loadChallenge();
+      if (timerOn()) fail("errTimerLocked");
+      if (!challenge.passes(pending, unlock, Date.now())) fail(unlock ? "errChallengeFailed" : "errChallengeRequired");
+      await saveChallenge(null); // one passed challenge unlocks one change
+      return;
+    }
     const valid = await lock.verifyPassword(password, passwordHash, passwordSalt, passwordIterations);
     // storage.onChanged is outside the message queue and can change the lock during PBKDF2.
     if (timerOn()) fail("errTimerLocked");
@@ -192,10 +233,10 @@ async function commit(patch) {
   replaceState({ ...state, ...patch });
 }
 
-async function applyUpdate(patch, password) {
+async function applyUpdate(patch, password, unlock) {
   const clean = policy.changedOnly(policy.validatePatch(patch), state);
   if (!Object.keys(clean).length) return publicState();
-  if (!policy.isTightening(clean, state)) await assertUnlocked(password);
+  if (!policy.isTightening(clean, state)) await assertUnlocked(password, unlock);
   await commit(clean);
   return publicState();
 }
@@ -217,27 +258,67 @@ const handlers = {
   // Used by the blocked page to show why it is blocked and when the site is open again.
   // In Chromium a just-woken worker may still have rules from before a timer or phase ended;
   // refreshing them here makes "Open site" work as soon as the page offers it.
-  check: async ({ url }) => {
+  // `hit` marks the first check of a freshly opened block page: it counts as a blocked visit.
+  check: async ({ url, hit }) => {
     await syncRules();
-    return { ...publicState(), reason: blockReason(String(url || "")) };
+    const target = String(url || "");
+    const reason = blockReason(target);
+    if (hit && reason) await recordHit(target);
+    return { ...publicState(), reason };
   },
 
-  update: serial(({ patch, password }) => applyUpdate(patch, password)),
+  getStats: async () => {
+    await creditStats();
+    return stats.summary(state.stats, Date.now());
+  },
+
+  // Keeps `credited`, so sessions of a running Pomodoro are not counted again.
+  resetStats: serial(async () => {
+    await commit({ stats: { ...stats.EMPTY, credited: state.stats.credited } });
+    return stats.summary(state.stats, Date.now());
+  }),
+
+  // Settings and statistics as a file; never the password hash.
+  exportData: async () => {
+    const s = state;
+    return {
+      app: "Heads Down",
+      version: browser.runtime.getManifest ? browser.runtime.getManifest().version : "",
+      exportedAt: new Date().toISOString(),
+      settings: {
+        enabled: s.enabled,
+        mode: s.mode,
+        blocklist: s.blocklist,
+        allowlist: s.allowlist,
+        alwaysList: s.alwaysList,
+        schedule: s.schedule,
+        blockNote: s.blockNote,
+        timerMinutes: s.timerMinutes,
+        pomodoro: s.pomodoro,
+        protection: s.passwordHash ? "password" : s.challengeLock ? "pause" : "none",
+      },
+      statistics: s.stats.days,
+    };
+  },
+
+  update: serial(({ patch, password, unlock }) => applyUpdate(patch, password, unlock)),
 
   // Reads the current list inside the queue, so it never extends a stale copy.
-  addSite: serial(({ url, password }) => {
+  addSite: serial(({ url, password, unlock }) => {
     const domain = /^https?:/i.test(url || "") && FG.matcher.normalizeDomain(url);
     if (!domain) fail("errNoDomain");
     const key = state.mode === "allowlist" ? "allowlist" : "blocklist";
-    return applyUpdate({ [key]: [...state[key], domain] }, password);
+    return applyUpdate({ [key]: [...state[key], domain] }, password, unlock);
   }),
 
-  setPassword: serial(async ({ newPassword, password }) => {
-    await assertUnlocked(password);
+  // A password replaces the pause lock: there is one kind of protection at a time.
+  setPassword: serial(async ({ newPassword, password, unlock }) => {
     if (typeof newPassword !== "string" || newPassword.length < 4) fail("errPasswordShort");
+    await assertUnlocked(password, unlock);
     const { hash, salt, iterations } = await lock.hashPassword(newPassword);
-    await assertUnlocked(password);
-    await commit({ passwordHash: hash, passwordSalt: salt, passwordIterations: iterations });
+    if (timerOn()) fail("errTimerLocked");
+    if (state.passwordHash) await assertUnlocked(password);
+    await commit({ passwordHash: hash, passwordSalt: salt, passwordIterations: iterations, challengeLock: false });
     return publicState();
   }),
 
@@ -245,6 +326,28 @@ const handlers = {
     await assertUnlocked(password);
     await commit({ passwordHash: null, passwordSalt: null });
     return publicState();
+  }),
+
+  // Turns the pause lock on (replacing a password, which is needed for that) or off (which needs
+  // the pause itself).
+  setChallengeLock: serial(async ({ on, password, unlock }) => {
+    const enable = on === true;
+    if (enable === publicState().challengeLock) return publicState();
+    await assertUnlocked(password, unlock);
+    await commit(enable ? { challengeLock: true, passwordHash: null, passwordSalt: null } : { challengeLock: false });
+    return publicState();
+  }),
+
+  // The pending pause challenge, or a new one. Reopening the dialog does not restart the wait.
+  startChallenge: serial(async () => {
+    if (!publicState().challengeLock) fail("errNoChallenge");
+    const now = Date.now();
+    let pending = await loadChallenge();
+    if (!challenge.isValidPending(pending, now)) {
+      pending = challenge.create(t("@@ui_locale"), now);
+      await saveChallenge(pending);
+    }
+    return { id: pending.id, phrase: pending.phrase, readyAt: pending.readyAt, now };
   }),
 
   // Starting or extending a timer only adds restrictions, so no password is needed.
@@ -291,13 +394,73 @@ const handlers = {
   }),
 
   // Stopping removes blocking, so it follows the same rules as any loosening change.
-  stopPomodoro: serial(async ({ password }) => {
+  stopPomodoro: serial(async ({ password, unlock }) => {
     if (!state.pomodoroRun) return publicState();
-    await assertUnlocked(password);
-    await commit({ pomodoroRun: null });
+    await assertUnlocked(password, unlock);
+    await commit({ pomodoroRun: null, stats: stats.creditStop(state.stats, state.pomodoroRun, Date.now()) });
     return publicState();
   }),
 };
+
+// --- Statistics ---
+// Finished work sessions are credited whenever a phase may have changed; creditRun is idempotent.
+const creditStats = serial(async () => {
+  const next = stats.creditRun(state.stats, state.pomodoroRun, Date.now());
+  if (next !== state.stats) await commit({ stats: next });
+});
+
+const recordHit = serial(async (url) => {
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^www\./, "");
+  } catch {}
+  await commit({ stats: stats.recordBlock(state.stats, host, Date.now()) });
+});
+
+// --- Pause challenge ---
+// Chromium may stop the worker during the two-minute wait, so the challenge lives in
+// storage.session there; Firefox keeps it in memory (its background page is persistent).
+let memoryChallenge = null;
+const challengeStore = dnr && browser.storage.session;
+async function loadChallenge() {
+  if (!challengeStore) return memoryChallenge;
+  const { pauseChallenge } = await challengeStore.get("pauseChallenge");
+  return pauseChallenge || null;
+}
+async function saveChallenge(value) {
+  memoryChallenge = value;
+  if (challengeStore) await challengeStore.set({ pauseChallenge: value });
+}
+
+// --- Keyboard shortcuts ---
+// They do what the popup buttons do; a protected change cannot ask for anything here, so the
+// notification says where to do it instead.
+async function onCommand(name) {
+  try {
+    await ready;
+    if (name === "toggle-focus") {
+      const enabled = !state.enabled;
+      if (enabled && state.mode === "allowlist" && !state.allowlist.length) fail("errShortcutAllowlistEmpty");
+      await handlers.update({ patch: { enabled } });
+      notify(t(enabled ? "notifyFocusOn" : "notifyFocusOff"));
+    } else if (name === "start-pomodoro") {
+      const status = publicState().pomodoroStatus;
+      if (status) notify(t("notifyPomodoroRunning"));
+      else await handlers.startPomodoro();
+    }
+  } catch (e) {
+    const locked = e.code === "errWrongPassword" || e.code === "errChallengeRequired";
+    notify(locked ? t("notifyProtected") : e.message);
+  }
+}
+if (browser.commands) browser.commands.onCommand.addListener((name) => void onCommand(name));
+
+// A first install opens the settings with the welcome card.
+if (browser.runtime.onInstalled) {
+  browser.runtime.onInstalled.addListener(({ reason }) => {
+    if (reason === "install") browser.tabs.create({ url: browser.runtime.getURL("ui/options.html#welcome") }).catch(() => {});
+  });
+}
 
 async function respond(msg) {
   try {

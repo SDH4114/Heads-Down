@@ -15,7 +15,8 @@ const EN = JSON.parse(fs.readFileSync(path.join(ROOT, "_locales", "en", "message
 
 function makeBrowser(initial = {}, tabs = []) {
   const store = { ...initial };
-  const listeners = { changed: [], request: [], updated: [], message: [] };
+  const listeners = { changed: [], request: [], updated: [], message: [], command: [], installed: [] };
+  const created = [];
   const updates = [];
   const notifications = [];
   const browser = {
@@ -50,14 +51,18 @@ function makeBrowser(initial = {}, tabs = []) {
     tabs: {
       query: async () => tabs,
       update: async (id, props) => updates.push({ id, url: props.url }),
+      create: async (props) => created.push(props.url),
       onUpdated: { addListener: (fn) => listeners.updated.push(fn) },
     },
     runtime: {
       getURL: (p) => "moz-extension://test-id/" + p,
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
+      onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
+      getManifest: () => ({ version: "9.9.9" }),
     },
+    commands: { onCommand: { addListener: (fn) => listeners.command.push(fn) } },
   };
-  return { browser, store, listeners, updates, notifications };
+  return { browser, store, listeners, updates, notifications, created };
 }
 
 // Fake clock and timers: `advance(ms)` moves time forward and fires due timeouts,
@@ -140,7 +145,7 @@ test("listener is registered as blocking for main frames", async () => {
 
 test("blocklist: off by default, blocks after enabling, redirect carries original url", async () => {
   const b = await boot();
-  assert.equal((await b.send("update", { patch: { blocklist: ["YouTube.com", "https://www.tiktok.com/@x"] } })).ok, true);
+  assert.equal((await b.send("update", { patch: { blocklist: ["YouTube.com", "https://www.tiktok.com/?x=1"] } })).ok, true);
   assert.deepEqual(plain(b.store.blocklist), ["youtube.com", "tiktok.com"]);
   assert.equal(await b.request("https://www.youtube.com/"), "allowed", "focus is off");
 
@@ -351,7 +356,7 @@ test("corrupt stored data does not break blocking and is repaired on load", asyn
   assert.equal(s.pomodoro.workMin, 25);
   assert.equal(s.timerMinutes, 50);
   assert.equal(s.hasPassword, false);
-  assert.equal(b.store.schemaVersion, 1, "repaired state is written back");
+  assert.equal(b.store.schemaVersion, 2, "repaired state is written back");
 });
 
 test("v0.1 migration: focus left on by an old timer is turned off once", async () => {
@@ -463,6 +468,8 @@ test("pomodoro: validation and start guard", async () => {
   assert.match(res.error, /Add sites/);
   await b.send("savePomodoro", { config: { ...POMO, useMainRules: true } });
   assert.match((await b.send("startPomodoro")).error, /main blocklist is empty/);
+  await b.send("update", { patch: { mode: "allowlist" } });
+  assert.match((await b.send("startPomodoro")).error, /allowlist is empty/, "it would block every site");
   await b.send("savePomodoro", { config: { ...POMO, blocklist: [] } });
   assert.deepEqual(plain((await b.send("getState")).state.pomodoro), { ...POMO, blocklist: [] });
 });
@@ -659,8 +666,14 @@ test("clock rollback cannot overflow the pomodoro timeout", async () => {
 
 // Chromium (MV3): no webRequest; blocking is done by declarativeNetRequest rules, and alarms wake
 // the service worker. The fakes keep the rules and alarms the background writes.
-function chromium(env) {
+function chromium(env, session = new Map()) {
   delete env.browser.webRequest;
+  // storage.session outlives a stopped worker (unlike its globals), so it is shared between boots.
+  env.session = session;
+  env.browser.storage.session = {
+    get: async (key) => (session.has(key) ? { [key]: session.get(key) } : {}),
+    set: async (patch) => void Object.entries(patch).forEach(([k, v]) => session.set(k, v)),
+  };
   env.dnr = { rules: [], writes: 0 };
   env.browser.declarativeNetRequest = {
     getDynamicRules: async () => plain(env.dnr.rules),
@@ -679,7 +692,7 @@ function chromium(env) {
   env.fireAlarm = (name) => onAlarm.forEach((fn) => fn({ name, scheduledTime: env.alarms.get(name) }));
 }
 
-const bootChromium = (initial, tabs, clock) => boot(initial, tabs, clock, chromium);
+const bootChromium = (initial, tabs, clock, session) => boot(initial, tabs, clock, (env) => chromium(env, session));
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 // The subset of declarativeNetRequest matching these rules use, for a main-frame request.
@@ -806,4 +819,259 @@ test("chromium: a lock timer alarm does not re-announce the running phase", asyn
   await settle();
   assert.deepEqual(b.notifications, []);
   assert.ok(b.alarms.has("wake:" + (start + 25 * MIN)), "next wake is the phase end");
+});
+
+test("chromium: a failed rule update still schedules the wake for the next change", async () => {
+  const b = await bootChromium({ blocklist: ["youtube.com"] });
+  const update = b.browser.declarativeNetRequest.updateDynamicRules;
+  b.browser.declarativeNetRequest.updateDynamicRules = async () => {
+    throw new Error("quota");
+  };
+  await b.send("startTimer", { minutes: 5 });
+  await settle();
+  const end = (await b.send("getState")).state.timerEnd;
+  assert.deepEqual([...b.alarms], [["wake:" + end, end + 250]], "the alarm is set despite the failure");
+  b.browser.declarativeNetRequest.updateDynamicRules = update;
+  await b.advance(5 * MIN + 1000);
+  await settle();
+  assert.deepEqual(b.dnr.rules, [], "the wake retried and wrote the rules");
+});
+
+test("chromium: a phase announced before the worker stopped is not announced again by its alarm", async () => {
+  const clock = makeClock();
+  const session = new Map();
+  const b = await bootChromium({}, [], clock, session);
+  await b.send("savePomodoro", { config: POMO });
+  await b.send("startPomodoro");
+  await settle();
+  const breakAt = clock.Date.now() + 25 * MIN;
+  await b.advance(25 * MIN + 1000); // the live worker's timeout announces the break
+  await settle();
+  assert.equal(b.notifications.filter((n) => n.startsWith("Break")).length, 1);
+
+  // The worker stops; a late alarm for the same boundary starts a fresh one.
+  clock.jump(30 * 1000);
+  const fresh = await bootChromium({ ...b.store }, [], clock, session);
+  fresh.fireAlarm("wake:" + breakAt);
+  await settle();
+  assert.deepEqual(fresh.notifications, []);
+});
+
+// --- v0.5 features ---
+
+test("pause: loosening needs the retyped phrase or the wait; one pass unlocks one change", async () => {
+  const b = await boot({ blocklist: ["youtube.com"], enabled: true });
+  assert.equal((await b.send("setChallengeLock", { on: true })).ok, true, "turning it on only tightens");
+  const off = await b.send("update", { patch: { enabled: false } });
+  assert.equal(off.code, "errChallengeRequired");
+
+  const ch = (await b.send("startChallenge")).state;
+  assert.equal(ch.phrase.split(" ").length, 10);
+  assert.equal((await b.send("startChallenge")).state.id, ch.id, "reopening keeps the same challenge and wait");
+  const wrong = await b.send("update", { patch: { enabled: false }, unlock: { id: ch.id, text: "nope" } });
+  assert.equal(wrong.code, "errChallengeFailed");
+  const right = await b.send("update", { patch: { enabled: false }, unlock: { id: ch.id, text: ch.phrase } });
+  assert.equal(right.ok, true);
+  assert.equal(b.store.enabled, false);
+
+  await b.send("update", { patch: { blocklist: ["youtube.com", "x.com"] } });
+  const reused = await b.send("update", { patch: { blocklist: [] }, unlock: { id: ch.id, text: ch.phrase } });
+  assert.equal(reused.ok, false, "a passed challenge is used up");
+
+  const next = (await b.send("startChallenge")).state;
+  assert.notEqual(next.id, ch.id);
+  await b.advance(2 * MIN);
+  assert.equal((await b.send("update", { patch: { blocklist: [] }, unlock: { id: next.id, text: "" } })).ok, true, "after the wait");
+});
+
+test("pause and password replace each other", async () => {
+  const b = await boot();
+  await b.send("setPassword", { newPassword: "secret" });
+  assert.equal((await b.send("setChallengeLock", { on: true })).code, "errWrongPassword");
+  const on = await b.send("setChallengeLock", { on: true, password: "secret" });
+  assert.equal(on.state.challengeLock, true);
+  assert.equal(on.state.hasPassword, false);
+
+  assert.equal((await b.send("setPassword", { newPassword: "again" })).code, "errChallengeRequired");
+  const ch = (await b.send("startChallenge")).state;
+  const set = await b.send("setPassword", { newPassword: "again", unlock: { id: ch.id, text: ch.phrase } });
+  assert.equal(set.state.hasPassword, true);
+  assert.equal(set.state.challengeLock, false);
+  assert.equal((await b.send("startChallenge")).code, "errNoChallenge");
+});
+
+test("pause: the lock timer still wins", async () => {
+  const b = await boot({ blocklist: ["youtube.com"], challengeLock: true });
+  await b.send("startTimer", { minutes: 5 });
+  const ch = (await b.send("startChallenge")).state;
+  const res = await b.send("update", { patch: { blocklist: [] }, unlock: { id: ch.id, text: ch.phrase } });
+  assert.equal(res.code, "errTimerLocked");
+});
+
+test("always-blocked list blocks with focus off; removing from it is protected", async () => {
+  const b = await boot();
+  await b.send("setPassword", { newPassword: "secret" });
+  assert.equal((await b.send("update", { patch: { alwaysList: ["reddit.com", "youtube.com/shorts"] } })).ok, true);
+  assert.equal(await b.request("https://www.reddit.com/r/x"), "blocked");
+  assert.equal(await b.request("https://youtube.com/shorts/abc"), "blocked");
+  assert.equal(await b.request("https://youtube.com/watch?v=1"), "allowed");
+  assert.equal((await b.send("check", { url: "https://reddit.com/" })).state.reason, "always");
+  assert.equal((await b.send("update", { patch: { alwaysList: [] } })).code, "errWrongPassword");
+  assert.equal((await b.send("update", { patch: { alwaysList: [] }, password: "secret" })).ok, true);
+});
+
+test("block page visits and Pomodoro sessions become statistics", async () => {
+  const clock = makeClock();
+  const b = await boot({ blocklist: ["youtube.com"], enabled: true }, [], clock);
+  await b.send("check", { url: "https://www.youtube.com/watch", hit: true });
+  await b.send("check", { url: "https://www.youtube.com/watch" }); // a later re-check is not a visit
+  await b.send("check", { url: "https://example.com/", hit: true }); // not blocked: not counted
+  let s = (await b.send("getStats")).state;
+  assert.equal(s.today.blocked, 1);
+  assert.deepEqual(plain(s.topSites), [{ host: "youtube.com", count: 1 }]);
+
+  await b.send("savePomodoro", { config: POMO });
+  await b.send("startPomodoro");
+  await b.advance(25 * MIN + 1000);
+  await b.advance(5 * MIN);
+  await b.advance(10 * MIN);
+  s = (await b.send("getStats")).state;
+  assert.equal(s.today.sessions, 1, "credited at the phase change");
+  await b.send("stopPomodoro");
+  s = (await b.send("getStats")).state;
+  assert.equal(s.today.focusMin, 35, "plus the minutes of the stopped session");
+
+  const reset = (await b.send("resetStats")).state;
+  assert.equal(reset.today.focusMin, 0);
+  assert.equal(reset.today.blocked, 0);
+});
+
+test("export has settings and statistics, never the password", async () => {
+  const b = await boot({ blocklist: ["youtube.com"], blockNote: "IELTS" });
+  await b.send("setPassword", { newPassword: "secret" });
+  const data = (await b.send("exportData")).state;
+  assert.equal(data.app, "Heads Down");
+  assert.equal(data.version, "9.9.9");
+  assert.deepEqual(plain(data.settings.blocklist), ["youtube.com"]);
+  assert.equal(data.settings.blockNote, "IELTS");
+  assert.equal(data.settings.protection, "password");
+  const text = JSON.stringify(data);
+  assert.ok(!text.includes(b.store.passwordHash) && !text.includes("passwordHash") && !text.includes(b.store.passwordSalt));
+});
+
+test("keyboard shortcuts toggle focus and start a Pomodoro, but never pass a lock", async () => {
+  const b = await boot({ blocklist: ["youtube.com"] });
+  const command = async (name) => {
+    b.listeners.command[0](name);
+    await settle();
+  };
+  await command("toggle-focus");
+  assert.equal(b.store.enabled, true);
+  assert.match(b.notifications.at(-1), /Focus on/);
+  await b.send("setPassword", { newPassword: "secret" });
+  await command("toggle-focus");
+  assert.equal(b.store.enabled, true, "turning focus off is protected");
+  assert.match(b.notifications.at(-1), /protected/);
+
+  await b.send("savePomodoro", { config: POMO });
+  await command("start-pomodoro");
+  assert.ok(b.store.pomodoroRun);
+  await command("start-pomodoro");
+  assert.match(b.notifications.at(-1), /already running/);
+
+  const empty = await boot({ mode: "allowlist" });
+  empty.listeners.command[0]("toggle-focus");
+  await settle();
+  assert.equal(empty.store.enabled, false, "would block every website");
+  assert.match(empty.notifications.at(-1), /allowlist is empty/);
+});
+
+test("a first install opens the welcome page; an update does not", async () => {
+  const b = await boot();
+  b.listeners.installed[0]({ reason: "update" });
+  b.listeners.installed[0]({ reason: "install" });
+  await settle();
+  assert.deepEqual(b.created, ["moz-extension://test-id/ui/options.html#welcome"]);
+});
+
+test("schedule: blocks during its time, sweeps open tabs when a range starts", async () => {
+  const start = new Date(2026, 11, 14, 8, 59).getTime(); // a Monday, local time
+  const clock = makeClock(start);
+  const tabs = [{ id: 3, url: "https://youtube.com/" }];
+  const b = await boot({ blocklist: ["youtube.com"] }, tabs, clock);
+  const schedule = { enabled: true, windows: [{ days: [1], start: 9 * 60, end: 10 * 60 }] };
+  assert.equal((await b.send("update", { patch: { schedule } })).ok, true);
+  await settle();
+  assert.equal(await b.request("https://youtube.com/"), "allowed");
+  assert.equal(b.updates.length, 0);
+  await b.advance(MIN + 1000);
+  await settle();
+  assert.equal(await b.request("https://youtube.com/"), "blocked");
+  assert.deepEqual(b.updates.map((u) => u.id), [3], "the open tab is swept when the range starts");
+  assert.equal((await b.send("check", { url: "https://youtube.com/" })).state.reason, "schedule");
+  await b.advance(60 * MIN);
+  assert.equal(await b.request("https://youtube.com/"), "allowed");
+});
+
+test("chromium: always list, paths and schedule are rules; a schedule start wakes the worker", async () => {
+  const start = new Date(2026, 11, 14, 8, 0).getTime();
+  const clock = makeClock(start);
+  const b = await bootChromium({ alwaysList: ["reddit.com", "youtube.com/shorts"], blocklist: ["x.com/home"],
+    schedule: { enabled: true, windows: [{ days: [1], start: 9 * 60, end: 10 * 60 }] } }, [], clock);
+  await settle();
+  assert.ok(dnrMatch(b.dnr.rules, "https://old.reddit.com/"));
+  assert.ok(dnrMatch(b.dnr.rules, "https://youtube.com/shorts/1?a=b"));
+  assert.equal(dnrMatch(b.dnr.rules, "https://youtube.com/shortsx"), null);
+  assert.equal(dnrMatch(b.dnr.rules, "https://x.com/home"), null, "the schedule has not started");
+  const nine = new Date(2026, 11, 14, 9, 0).getTime();
+  assert.ok(b.alarms.has("wake:" + nine));
+  clock.jump(nine + 1000 - clock.Date.now());
+  b.fireAlarm("wake:" + nine);
+  await settle();
+  assert.ok(dnrMatch(b.dnr.rules, "https://x.com/home/feed"));
+  assert.equal(dnrMatch(b.dnr.rules, "https://x.com/messages"), null);
+});
+
+test("chromium: rules match blockReason with always lists, paths and schedules", async () => {
+  const urls = ["https://youtube.com/", "https://youtube.com/shorts", "https://m.youtube.com/shorts/a?b=1",
+    "https://youtube.com/shortsx", "https://reddit.com/r/a", "https://example.org/", "https://x.com/a.b/c"];
+  const now = new Date(2026, 11, 14, 9, 30).getTime();
+  const windows = [{ days: [1], start: 9 * 60, end: 10 * 60 }];
+  for (const enabled of [false, true])
+    for (const mode of ["blocklist", "allowlist"])
+      for (const always of [[], ["reddit.com", "youtube.com/shorts"]])
+        for (const sched of [null, { enabled: true, windows }])
+          for (const lists of [["youtube.com/shorts", "x.com/a.b"], ["example.org"]]) {
+            const s = { enabled, mode, blocklist: lists, allowlist: lists, alwaysList: always, schedule: sched };
+            const b = await bootChromium(s, [], makeClock(now));
+            await settle();
+            for (const url of urls) {
+              const { reason } = (await b.send("check", { url })).state;
+              assert.equal(Boolean(dnrMatch(b.dnr.rules, url)), Boolean(reason), `${url} in ${JSON.stringify(s)}`);
+            }
+          }
+});
+
+test("chromium: a pause challenge survives a stopped worker", async () => {
+  const clock = makeClock();
+  const session = new Map();
+  const b = await bootChromium({ blocklist: ["youtube.com"], enabled: true, challengeLock: true }, [], clock, session);
+  const ch = (await b.send("startChallenge")).state;
+  const fresh = await bootChromium({ ...b.store }, [], clock, session);
+  assert.equal((await fresh.send("startChallenge")).state.id, ch.id);
+  const res = await fresh.send("update", { patch: { enabled: false }, unlock: { id: ch.id, text: ch.phrase } });
+  assert.equal(res.ok, true);
+});
+
+test("chromium: if the browser rejects the path rules, the domain rules still apply", async () => {
+  const b = await bootChromium({ blocklist: ["youtube.com", "x.com/home"] });
+  const update = b.browser.declarativeNetRequest.updateDynamicRules;
+  b.browser.declarativeNetRequest.updateDynamicRules = async (change) => {
+    if (change.addRules.some((r) => r.condition.regexFilter !== "^https?://.*")) throw new Error("regex too big");
+    return update(change);
+  };
+  await b.send("update", { patch: { enabled: true } });
+  await settle();
+  assert.ok(dnrMatch(b.dnr.rules, "https://youtube.com/"), "focus applied despite the rejected path rule");
+  assert.equal(b.errors.length, 1);
 });

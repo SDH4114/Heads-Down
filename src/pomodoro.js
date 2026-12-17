@@ -50,7 +50,32 @@
     throw new Error("unreachable: offset is always inside a round");
   }
 
-  const api = { DEFAULTS, LIMITS, validateConfig, phaseAt };
+  // Work sessions of `run` finished by `now`: their total `count`, and the end times of those that
+  // ended at or after `since`, oldest first. Whole rounds are skipped arithmetically, so a run
+  // left going for months (or a clock jump) costs no more than the window it is asked about.
+  function workEnds(run, now, since = run.startedAt) {
+    const work = run.workMin * MIN;
+    const short = run.shortMin * MIN;
+    const round = run.cycles * work + (run.cycles - 1) * short + run.longMin * MIN;
+    const elapsed = now - run.startedAt;
+    if (!(elapsed >= work)) return { count: 0, ends: [] };
+    // Sessions finished in whole rounds, then walk the rest.
+    const doneRounds = Math.floor(elapsed / round);
+    let count = doneRounds * run.cycles;
+    for (let cycle = 1, t = doneRounds * round + work; cycle <= run.cycles && t <= elapsed; cycle++, t += work + short) count++;
+    const ends = [];
+    const firstRound = Math.max(0, Math.floor((since - run.startedAt) / round));
+    for (let r = firstRound; r <= doneRounds; r++) {
+      for (let cycle = 0; cycle < run.cycles; cycle++) {
+        const end = run.startedAt + r * round + cycle * (work + short) + work;
+        if (end > now) return { count, ends };
+        if (end >= since) ends.push(end);
+      }
+    }
+    return { count, ends };
+  }
+
+  const api = { DEFAULTS, LIMITS, validateConfig, phaseAt, workEnds };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else (root.FG = root.FG || {}).pomodoro = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

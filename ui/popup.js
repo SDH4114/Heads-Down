@@ -5,9 +5,9 @@ function render() {
   const timerOn = Boolean(state.timerEnd);
   const list = state.mode === "allowlist" ? state.allowlist : state.blocklist;
 
-  const kind = timerOn ? "locked" : state.enabled ? "on" : "off";
-  $("status").dataset.state = kind;
-  $("status").textContent = t({ locked: "stLocked", on: "stFocusOn", off: "stFocusOff" }[kind]);
+  const kind = timerOn ? "locked" : state.enabled ? "on" : state.scheduleEnd ? "schedule" : "off";
+  $("status").dataset.state = kind === "schedule" ? "on" : kind;
+  $("status").textContent = t({ locked: "stLocked", on: "stFocusOn", schedule: "stScheduled", off: "stFocusOff" }[kind]);
   $("summary").textContent = t(state.mode === "allowlist" ? "summaryAllowlist" : "summaryBlocklist", list.length);
 
   $("toggle").textContent = t(state.enabled ? "btnFocusOff" : "btnFocusOn");
@@ -48,6 +48,9 @@ function render() {
 async function refresh() {
   state = await send("getState");
   render();
+  send("getStats")
+    .then((s) => ($("today").textContent = t("todayLine", s.today.focusMin, s.today.sessions, s.today.blocked)))
+    .catch(() => {});
 }
 
 // A null result means the user cancelled the password dialog: keep everything as is.
@@ -74,7 +77,7 @@ $("toggle").addEventListener("click", () => {
     }));
     return;
   }
-  run(() => withPassword((password) => send("update", { patch: { enabled }, password })));
+  run(() => withUnlock((auth) => send("update", { patch: { enabled }, ...auth })));
 });
 
 $("add-site").addEventListener("click", () =>
@@ -83,7 +86,7 @@ $("add-site").addEventListener("click", () =>
     let url = tab && tab.url;
     const blockedPage = browser.runtime.getURL("ui/blocked.html");
     if (url && url.startsWith(blockedPage)) url = blockedTarget(url);
-    return withPassword((password) => send("addSite", { url, password }));
+    return withUnlock((auth) => send("addSite", { url, ...auth }));
   })
 );
 
@@ -113,7 +116,7 @@ $("minutes").addEventListener("change", () => {
 
 $("pomo-start").addEventListener("click", () => run(() => send("startPomodoro")));
 $("pomo-stop").addEventListener("click", () =>
-  run(() => withPassword((password) => send("stopPomodoro", { password })))
+  run(() => withUnlock((auth) => send("stopPomodoro", auth)))
 );
 
 $("open-options").addEventListener("click", () => {

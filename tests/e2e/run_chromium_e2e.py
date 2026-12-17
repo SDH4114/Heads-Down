@@ -393,6 +393,29 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as profile:
             ),
         )
         check("all rules removed", wait_until(lambda: dynamic_rules() == []))
+
+        # Paths and the always-blocked list: real regex redirect rules, active with focus off.
+        res = send("update", {"patch": {"alwaysList": ["video.test/shorts"]}})
+        check("always list saved without the password", res.get("ok"), res)
+        go(url("video.test", "/shorts/abc?x=1"))
+        check("always-blocked path blocked", is_blocked(), href(page))
+        check(
+            "block page shows the reason",
+            wait_until(
+                lambda: page.locator("body").get_attribute("data-state") == "always"
+            ),
+        )
+        go(url("www.video.test", "/watch"))
+        check(
+            "rest of the site open",
+            not is_blocked() and "page www.video.test" in page.content(),
+            href(page),
+        )
+        check(
+            "removing it needs the password",
+            send("update", {"patch": {"alwaysList": []}}).get("code")
+            == "errWrongPassword",
+        )
     finally:
         ctx.close()
         server.shutdown()

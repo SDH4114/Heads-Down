@@ -8,8 +8,10 @@ $("host").textContent = host || t("thisSite");
 
 // reason -> [pill state, pill text, reason text]
 const REASONS = {
+  always: ["locked", "stAlways", "reasonAlways"],
   focus: ["on", "stFocusOn", "reasonFocus"],
   timer: ["locked", "stLockTimer", "reasonTimer"],
+  schedule: ["on", "stScheduled", "reasonSchedule"],
   pomodoro: ["work", "stPomodoroWork", "reasonPomodoro"],
 };
 
@@ -31,8 +33,15 @@ let countdown = null;
 let wasBlocked = null;
 
 // Re-checks the target, so the page notices when a timer ends or a break starts.
+// Checks can overlap (interval, countdown end, settings change); only the latest one is drawn.
+let generation = 0;
+let counted = false; // the first check counts this visit in the statistics
 async function update() {
-  const state = await send("check", { url: target });
+  const mine = ++generation;
+  const hit = !counted;
+  counted = true;
+  const state = await send("check", { url: target, hit });
+  if (mine !== generation) return;
   const blocked = Boolean(state.reason);
   const [kind, pillKey, reasonKey] = blocked ? REASONS[state.reason] : ["off", "stNotBlocked", "reasonFree"];
 
@@ -45,13 +54,19 @@ async function update() {
   $("back").classList.toggle("primary", blocked);
   if (wasBlocked === true && !blocked) $("announce").textContent = t("announceFree");
   wasBlocked = blocked;
+  $("note").textContent = state.blockNote || "";
+  $("note").classList.toggle("hidden", !blocked || !state.blockNote);
 
-  const end =
-    state.reason === "timer" ? state.timerEnd : state.reason === "pomodoro" ? state.pomodoroStatus.phaseEnd : null;
+  const ENDS = {
+    timer: () => state.timerEnd,
+    schedule: () => state.scheduleEnd,
+    pomodoro: () => state.pomodoroStatus.phaseEnd,
+  };
+  const end = ENDS[state.reason] ? ENDS[state.reason]() : null;
   clearInterval(countdown);
   $("timer-line").classList.toggle("hidden", !end);
   if (end) {
-    $("timer-label").textContent = t(state.reason === "timer" ? "unlocksIn" : "breakIn");
+    $("timer-label").textContent = t(state.reason === "pomodoro" ? "breakIn" : "unlocksIn");
     countdown = startCountdown($("timer"), state, update, end);
   }
 }

@@ -2,12 +2,19 @@
 // Browser global (FG.storage) and Node module (for testing `sanitize`).
 (function (root) {
   const isNode = typeof module !== "undefined" && module.exports;
-  const { matcher, lock, pomodoro } = isNode
-    ? { matcher: require("./matcher.js"), lock: require("./lock.js"), pomodoro: require("./pomodoro.js") }
+  const { matcher, lock, pomodoro, schedule, stats } = isNode
+    ? {
+        matcher: require("./matcher.js"),
+        lock: require("./lock.js"),
+        pomodoro: require("./pomodoro.js"),
+        schedule: require("./schedule.js"),
+        stats: require("./stats.js"),
+      }
     : root.FG;
 
-  // 1: v0.2.1. Version 0 is anything older (no schemaVersion key).
-  const SCHEMA_VERSION = 1;
+  // 1: v0.2.1. 2: v0.5.0 (always-blocked list, schedule, block page note, pause lock, statistics;
+  // new keys only, so v1 data needs no conversion). Version 0 is anything older (no schemaVersion key).
+  const SCHEMA_VERSION = 2;
 
   const DEFAULTS = Object.freeze({
     schemaVersion: SCHEMA_VERSION,
@@ -15,6 +22,11 @@
     mode: "blocklist", // "blocklist" | "allowlist"
     blocklist: [],
     allowlist: [],
+    alwaysList: [], // blocked all the time, whatever else is on
+    schedule: schedule.DEFAULTS, // weekly time ranges that block with the main rules
+    blockNote: "", // the user's own line on the block page
+    challengeLock: false, // "pause" protection: wait or retype a phrase to loosen (not with a password)
+    stats: stats.EMPTY,
     passwordHash: null,
     passwordSalt: null,
     passwordIterations: lock.ITERATIONS,
@@ -45,7 +57,12 @@
       enabled: s.enabled === true,
       mode: s.mode === "allowlist" ? "allowlist" : "blocklist",
       blocklist: matcher.salvageList(s.blocklist),
-      allowlist: matcher.salvageList(s.allowlist),
+      allowlist: matcher.salvageList(s.allowlist, false),
+      alwaysList: matcher.salvageList(s.alwaysList),
+      schedule: schedule.salvageSchedule(s.schedule),
+      blockNote: typeof s.blockNote === "string" ? s.blockNote.slice(0, 280) : "",
+      challengeLock: s.challengeLock === true,
+      stats: stats.sanitizeStats(s.stats),
       passwordHash: null,
       passwordSalt: null,
       passwordIterations: lock.ITERATIONS,

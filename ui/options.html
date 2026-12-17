@@ -24,6 +24,25 @@
     <span id="timer" class="timer" role="timer"></span>
   </div>
 
+  <!-- Shown after the first install (options.html#welcome). -->
+  <section id="welcome" class="card welcome hidden" aria-labelledby="welcome-title">
+    <div class="card-head">
+      <div>
+        <h2 id="welcome-title" data-i18n="welcomeTitle">Welcome to Heads Down</h2>
+        <p class="hint" data-i18n="welcomeText">Pick what usually pulls you away. The sites go to your blocklist; you can edit it any time below.</p>
+      </div>
+    </div>
+    <div id="presets" class="chips" role="group" aria-labelledby="welcome-title"></div>
+    <div class="card-foot">
+      <p class="hint" data-i18n="welcomeHint">A Pomodoro blocks them for 25 minutes of work, then gives you a 5-minute break.</p>
+      <div class="cluster">
+        <button id="welcome-skip" class="ghost" data-i18n="btnSkip">Skip</button>
+        <button id="welcome-add" data-i18n="btnAddPresets">Add to blocklist</button>
+        <button id="welcome-pomodoro" class="primary" data-i18n="btnFirstPomodoro">Start my first Pomodoro</button>
+      </div>
+    </div>
+  </section>
+
   <section id="blocking" class="card" aria-labelledby="blocking-title">
     <div class="card-head"><h2 id="blocking-title" data-i18n="cardBlocking">Blocking</h2></div>
     <div class="stack-lg">
@@ -47,6 +66,36 @@
           <textarea id="allowlist" class="lockable" spellcheck="false" placeholder="example.com" aria-describedby="allowlist-hint"></textarea>
           <p id="allowlist-hint" class="hint" data-i18n="hintAllowlist">Used only in allowlist mode. If it is empty, every website is blocked.</p>
         </div>
+      </div>
+
+      <div class="field">
+        <label for="always" class="field-label" data-i18n="lblAlways">Always blocked</label>
+        <textarea id="always" class="lockable short" spellcheck="false" placeholder="example.com&#10;youtube.com/shorts" aria-describedby="always-hint"></textarea>
+        <p id="always-hint" class="hint" data-i18n="hintAlways">Blocked all the time, even with focus off and in any mode. Removing a site needs your password or the pause, if one is on.</p>
+      </div>
+
+      <div class="field">
+        <label for="block-note" class="field-label" data-i18n="lblNote">Note on the block page</label>
+        <input id="block-note" type="text" maxlength="280" data-i18n-placeholder="phNote" placeholder="Why I'm doing this: IELTS 7.5 in March" aria-describedby="note-hint">
+        <p id="note-hint" class="hint" data-i18n="hintNote">A reminder to yourself, shown under the reason a site is blocked.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="schedule" class="card" aria-labelledby="schedule-title">
+    <div class="card-head">
+      <div>
+        <h2 id="schedule-title" data-i18n="cardSchedule">Schedule</h2>
+        <p class="hint" data-i18n="hintSchedule">During these hours the main mode and lists block as if focus were on. A range can run past midnight.</p>
+      </div>
+      <label class="switch-label"><input id="schedule-on" class="switch lockable" type="checkbox"> <span data-i18n="lblScheduleOn">Use schedule</span></label>
+    </div>
+    <div class="stack">
+      <div id="schedule-rows" class="stack-sm"></div>
+      <p id="schedule-empty" class="hint" data-i18n="scheduleEmpty">No time ranges yet.</p>
+      <div class="row">
+        <button id="schedule-add" class="lockable" data-i18n="btnAddRange">Add time range</button>
+        <span id="schedule-now" class="hint"></span>
       </div>
     </div>
   </section>
@@ -125,6 +174,16 @@
       </div>
 
       <div class="card-sub stack-sm">
+        <h3 data-i18n="lblPause">Pause instead of a password</h3>
+        <p class="hint" data-i18n="hintPause">To loosen the rules, wait 2 minutes or retype 10 random words. Enough to stop an impulse, nothing to forget.</p>
+        <p id="pause-state" class="hint"></p>
+        <div class="cluster">
+          <button id="pause-on" class="lockable" data-i18n="btnPauseOn">Use the pause</button>
+          <button id="pause-off" class="danger lockable hidden" data-i18n="btnPauseOff">Turn the pause off</button>
+        </div>
+      </div>
+
+      <div class="card-sub stack-sm">
         <h3 data-i18n="lblLockTimer">Lock timer</h3>
         <p class="hint" data-i18n="hintLockTimer">Blocks with the main mode and lists and prevents loosening the blocking, stopping Pomodoro, or changing the password until it ends. It can only be extended.</p>
         <div class="row">
@@ -135,6 +194,35 @@
       </div>
     </section>
   </div>
+
+  <section id="stats" class="card" aria-labelledby="stats-title">
+    <div class="card-head">
+      <h2 id="stats-title" data-i18n="cardStats">Work statistics</h2>
+      <div class="cluster">
+        <button id="export" class="ghost sm" data-i18n="btnExport">Export</button>
+        <button id="stats-reset" class="ghost sm" data-i18n="btnResetStats">Reset</button>
+      </div>
+    </div>
+    <div class="tiles">
+      <div class="tile"><span id="stat-focus" class="tile-num">0</span><span class="tile-label" data-i18n="statFocusToday">focus minutes today</span></div>
+      <div class="tile"><span id="stat-sessions" class="tile-num">0</span><span class="tile-label" data-i18n="statSessionsToday">Pomodoros today</span></div>
+      <div class="tile"><span id="stat-blocked" class="tile-num">0</span><span class="tile-label" data-i18n="statBlockedToday">blocked visits today</span></div>
+      <div class="tile"><span id="stat-streak" class="tile-num">0</span><span class="tile-label" data-i18n="statStreak">days in a row</span></div>
+    </div>
+    <div class="stats-cols">
+      <div class="stack-sm">
+        <h3 data-i18n="lblWeek">Focus minutes, last 7 days</h3>
+        <div id="stat-week" class="week" role="img"></div>
+        <p id="stat-week-total" class="hint"></p>
+      </div>
+      <div class="stack-sm">
+        <h3 data-i18n="lblTopSites">Most blocked this week</h3>
+        <ol id="stat-top" class="top-sites"></ol>
+        <p id="stat-top-empty" class="hint" data-i18n="topSitesEmpty">Nothing blocked this week.</p>
+      </div>
+    </div>
+    <p class="hint" data-i18n="hintStats">Kept only in this browser for 90 days. Export saves your settings and statistics to a file (never the password).</p>
+  </section>
 </main>
 
 <!-- One save for the whole page; shown only when something is unsaved. -->
@@ -146,6 +234,8 @@
 <p id="msg" class="msg toast" role="status" aria-live="polite"></p>
 <script src="../src/compat.js"></script>
 <script src="../src/i18n.js"></script>
+<script src="../src/schedule.js"></script>
+<script src="../src/challenge.js"></script>
 <script src="common.js"></script>
 <script src="options.js"></script>
 </body>

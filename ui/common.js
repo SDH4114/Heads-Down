@@ -12,8 +12,10 @@ async function send(type, payload = {}) {
 
 // Modal form in a <dialog>. `action(values)` runs on submit; on error the dialog stays open and
 // shows the message, so the user can fix a typo. Resolves with action's result, or null on cancel.
-// fields: [{ name, label, type = "password", autocomplete }]
-function formDialog({ title, text, fields = [], submitLabel, danger = false, action }) {
+// fields: [{ name, label, type = "password", autocomplete, noPaste, optional }]
+// content: a node shown above the fields. setup({ inputs, submit }) runs once the dialog is open
+// and may return a cleanup function, called when it closes.
+function formDialog({ title, text, fields = [], submitLabel, danger = false, action, content, setup }) {
   return new Promise((resolve) => {
     const dlg = document.createElement("dialog");
     dlg.className = "dialog";
@@ -27,6 +29,7 @@ function formDialog({ title, text, fields = [], submitLabel, danger = false, act
       p.textContent = text;
       form.append(p);
     }
+    if (content) form.append(content);
     const inputs = fields.map((f) => {
       const label = document.createElement("label");
       label.className = "field";
@@ -37,7 +40,11 @@ function formDialog({ title, text, fields = [], submitLabel, danger = false, act
       input.type = f.type || "password";
       input.name = f.name;
       input.autocomplete = f.autocomplete || "off";
-      input.required = true;
+      input.required = !f.optional;
+      if (f.noPaste) {
+        input.spellcheck = false;
+        for (const type of ["paste", "drop"]) input.addEventListener(type, (e) => e.preventDefault());
+      }
       label.append(span, input);
       form.append(label);
       return input;
@@ -61,10 +68,12 @@ function formDialog({ title, text, fields = [], submitLabel, danger = false, act
 
     let result = null;
     let busy = false;
+    let cleanup = null;
     const finish = () => dlg.close();
     cancel.addEventListener("click", () => { if (!busy) finish(); });
     dlg.addEventListener("cancel", (e) => { if (busy) e.preventDefault(); });
     dlg.addEventListener("close", () => {
+      if (cleanup) cleanup();
       dlg.remove();
       resolve(result);
     });
@@ -84,30 +93,75 @@ function formDialog({ title, text, fields = [], submitLabel, danger = false, act
       } finally {
         busy = false;
         submit.disabled = cancel.disabled = false;
+        if (refreshSubmit) refreshSubmit();
       }
     });
 
     document.body.append(dlg);
     dlg.showModal();
+    let refreshSubmit = null;
+    if (setup) {
+      const hooks = setup({ inputs, submit }) || {};
+      cleanup = hooks.cleanup || null;
+      refreshSubmit = hooks.refresh || null;
+    }
     if (inputs[0]) inputs[0].focus();
   });
 }
 
-// Runs call(password) without a password first. Only if the background says one is needed,
-// asks for it in a dialog and retries there. Resolves to null if the user cancels.
-async function withPassword(call) {
+// Runs call(auth) with no credentials first. Only if the background says the change is protected,
+// asks for the password or runs the pause, then retries with { password } or { unlock }.
+// Resolves to null if the user cancels.
+async function withUnlock(call) {
   try {
-    return await call(undefined);
+    return await call({});
   } catch (e) {
+    if (e.code === "errChallengeRequired") return pauseDialog(call);
     if (e.code !== "errWrongPassword") throw e;
     return formDialog({
       title: t("dlgUnlockTitle"),
       text: t("dlgUnlockText"),
       fields: [{ name: "password", label: t("lblPassword"), autocomplete: "current-password" }],
       submitLabel: t("btnUnlock"),
-      action: (v) => call(v.password),
+      action: (v) => call({ password: v.password }),
     });
   }
+}
+
+// The pause: Continue unlocks once the phrase is retyped (no pasting) or the wait is over. The
+// background checks the same, this only enables the button.
+async function pauseDialog(call) {
+  const ch = await send("startChallenge");
+  const offset = ch.now - Date.now();
+  const content = document.createElement("div");
+  content.className = "pause";
+  const phrase = document.createElement("p");
+  phrase.className = "phrase";
+  phrase.textContent = ch.phrase;
+  const wait = document.createElement("p");
+  wait.className = "hint";
+  wait.setAttribute("role", "timer");
+  content.append(phrase, wait);
+  return formDialog({
+    title: t("dlgPauseTitle"),
+    text: t("dlgPauseText"),
+    content,
+    // Optional: once the wait is over, an empty field must submit (Continue is enabled by setup).
+    fields: [{ name: "text", label: t("lblRetype"), type: "text", noPaste: true, optional: true }],
+    submitLabel: t("btnUnlock"),
+    action: (v) => call({ unlock: { id: ch.id, text: v.text } }),
+    setup({ inputs, submit }) {
+      const refresh = () => {
+        const left = ch.readyAt - (Date.now() + offset);
+        wait.textContent = left > 0 ? t("pauseWait", formatRemaining(left)) : t("pauseReady");
+        submit.disabled = !(left <= 0 || FG.challenge.phraseMatches(inputs[0].value, ch.phrase));
+      };
+      inputs[0].addEventListener("input", refresh);
+      const id = setInterval(refresh, 1000);
+      refresh();
+      return { cleanup: () => clearInterval(id), refresh };
+    },
+  });
 }
 
 function formatRemaining(ms) {

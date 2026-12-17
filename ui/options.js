@@ -54,10 +54,119 @@ const textList = (id, from) => ({
 });
 const number = (id, from) => ({ read: () => $(id).value, write: (v) => ($(id).value = v), from });
 
+// --- Schedule rows: built in JS, one per time range ---
+const SCHED = FG.schedule;
+// Monday first, as most of the world's week; values are Date.getDay() numbers.
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+let scheduleRows = [];
+
+function weekdayName(day) {
+  // 2024-01-07 is a Sunday. Falls back to the browser locale if the UI locale is unknown.
+  const date = new Date(2024, 0, 7 + day);
+  try {
+    return new Intl.DateTimeFormat(t("@@ui_locale").replace("_", "-") || undefined, { weekday: "short" }).format(date);
+  } catch {
+    return date.toLocaleDateString(undefined, { weekday: "short" });
+  }
+}
+
+function scheduleRow(w) {
+  const row = document.createElement("div");
+  row.className = "sched-row";
+  const days = document.createElement("div");
+  days.className = "days";
+  const dayInputs = WEEK_ORDER.map((day) => {
+    const label = document.createElement("label");
+    label.className = "day";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "lockable";
+    input.checked = w.days.includes(day);
+    input.dataset.day = day;
+    const span = document.createElement("span");
+    span.textContent = weekdayName(day);
+    label.append(input, span);
+    days.append(label);
+    return input;
+  });
+  const time = (value, labelKey) => {
+    // A text field, not <input type="time">: that one follows the OS locale (AM/PM in en-US)
+    // and cannot be switched to 24 hours.
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "lockable time";
+    input.inputMode = "numeric";
+    input.maxLength = 5;
+    input.placeholder = "00:00";
+    input.value = SCHED.toTime(value);
+    input.setAttribute("aria-label", t(labelKey));
+    const check = () => input.setAttribute("aria-invalid", String(Number.isNaN(SCHED.fromTime(input.value))));
+    input.addEventListener("input", check);
+    input.addEventListener("blur", () => {
+      const m = SCHED.fromTime(input.value);
+      if (!Number.isNaN(m)) input.value = SCHED.toTime(m); // "9:5" stays invalid, "9:05" becomes "09:05"
+      check();
+    });
+    return input;
+  };
+  const start = time(w.start, "lblFrom");
+  const end = time(w.end, "lblTo");
+  const dash = document.createElement("span");
+  dash.className = "muted";
+  dash.textContent = "–";
+  const remove = document.createElement("button");
+  remove.className = "ghost sm lockable";
+  remove.textContent = t("btnRemove");
+  const entry = { row, dayInputs, start, end, remove };
+  remove.addEventListener("click", () => {
+    scheduleRows = scheduleRows.filter((r) => r !== entry);
+    row.remove();
+    renderScheduleRows();
+  });
+  row.append(days, start, dash, end, remove);
+  return entry;
+}
+
+function renderScheduleRows() {
+  $("schedule-rows").replaceChildren(...scheduleRows.map((r) => r.row));
+  $("schedule-empty").classList.toggle("hidden", scheduleRows.length > 0);
+  $("schedule-add").disabled = Boolean(state && state.timerEnd) || scheduleRows.length >= SCHED.MAX_WINDOWS;
+  for (const r of scheduleRows) for (const el of [...r.dayInputs, r.start, r.end, r.remove]) el.disabled = Boolean(state && state.timerEnd);
+  updateSavebar();
+}
+
+const scheduleField = {
+  read: () => ({
+    enabled: $("schedule-on").checked,
+    windows: scheduleRows.map((r) => ({
+      // Sorted like the background stores them (Sunday = 0 first), so a saved range reads back equal.
+      days: r.dayInputs.filter((i) => i.checked).map((i) => Number(i.dataset.day)).sort((a, b) => a - b),
+      start: SCHED.fromTime(r.start.value),
+      end: SCHED.fromTime(r.end.value),
+    })),
+  }),
+  write: (v) => {
+    $("schedule-on").checked = v.enabled;
+    scheduleRows = v.windows.map(scheduleRow);
+    renderScheduleRows();
+  },
+  from: (s) => s.schedule,
+};
+
+$("schedule-add").addEventListener("click", () => {
+  scheduleRows.push(scheduleRow(SCHED.NEW_WINDOW));
+  // A first range is what turning the schedule on is for.
+  if (scheduleRows.length === 1) $("schedule-on").checked = true;
+  renderScheduleRows();
+});
+
 const mainForm = formSection({
   mode: { read: () => radio("mode"), write: (v) => setRadio("mode", v), from: (s) => s.mode },
   blocklist: textList("blocklist", (s) => s.blocklist),
   allowlist: textList("allowlist", (s) => s.allowlist),
+  alwaysList: textList("always", (s) => s.alwaysList),
+  blockNote: { read: () => $("block-note").value.trim(), write: (v) => ($("block-note").value = v), from: (s) => s.blockNote },
+  schedule: scheduleField,
 });
 
 const timerForm = formSection({ timerMinutes: number("minutes", (s) => String(s.timerMinutes)) });
@@ -92,13 +201,22 @@ function renderStatus() {
     $("pomo-pill").textContent = phaseLabel(pomo);
   }
 
-  $("password-state").textContent = t(state.hasPassword ? "passwordIsSet" : "passwordNotSet");
+  $("password-state").textContent = t(
+    state.hasPassword ? "passwordIsSet" : state.challengeLock ? "passwordPauseInstead" : "passwordNotSet"
+  );
   $("set-password").classList.toggle("hidden", state.hasPassword);
   $("change-password").classList.toggle("hidden", !state.hasPassword);
   $("remove-password").classList.toggle("hidden", !state.hasPassword);
+  $("pause-state").textContent = t(state.challengeLock ? "pauseIsOn" : "pauseIsOff");
+  $("pause-on").classList.toggle("hidden", state.challengeLock);
+  $("pause-off").classList.toggle("hidden", !state.challengeLock);
+  $("schedule-now").textContent = state.scheduleEnd
+    ? t("scheduleActiveUntil", SCHED.toTime(new Date(state.scheduleEnd).getHours() * 60 + new Date(state.scheduleEnd).getMinutes()))
+    : "";
 
   // The lock timer freezes the main settings and the password; Pomodoro settings stay editable.
   for (const el of document.querySelectorAll(".lockable")) el.disabled = timerOn;
+  renderScheduleRows();
   $("pomo-start").classList.toggle("hidden", Boolean(pomo));
   $("pomo-stop").classList.toggle("hidden", !pomo);
   $("pomo-stop").disabled = timerOn;
@@ -125,6 +243,7 @@ function renderStatus() {
 async function refresh() {
   state = await send("getState");
   renderStatus();
+  refreshStats().catch(() => {});
 }
 
 let toastTimer = null;
@@ -152,11 +271,19 @@ $("enabled").addEventListener("change", () => {
   const enabled = $("enabled").checked;
   $("enabled").checked = state.enabled; // shows the real state until the background confirms
   if (enabled && state.mode === "allowlist" && !state.allowlist.length && !confirm(t("confirmEmptyAllowlist"))) return;
-  run(() => withPassword((password) => send("update", { patch: { enabled }, password })));
+  run(() => withUnlock((auth) => send("update", { patch: { enabled }, ...auth })));
 });
 
 // --- One save for everything on the page ---
-async function saveAll() {
+// A double click (or Start during a save) joins the save in progress instead of sending twice,
+// which with a password set would open two dialogs.
+let saving = null;
+function saveAll() {
+  saving ||= doSave().finally(() => (saving = null));
+  return saving;
+}
+
+async function doSave() {
   const main = mainForm.edited();
   const mode = main.mode || state.mode;
   const allowlist = main.allowlist || state.allowlist;
@@ -172,7 +299,7 @@ async function saveAll() {
       pomoForm.accept(state, config);
     }
     if (Object.keys(main).length) {
-      const result = await withPassword((password) => send("update", { patch: main, password }));
+      const result = await withUnlock((auth) => send("update", { patch: main, ...auth }));
       if (!result) {
         renderStatus();
         return false;
@@ -190,7 +317,7 @@ async function saveAll() {
   }
 }
 
-$("save").addEventListener("click", saveAll);
+$("save").addEventListener("click", () => saveAll());
 $("discard").addEventListener("click", () => {
   mainForm.fill(state, { force: true });
   pomoForm.fill(state, { force: true });
@@ -211,7 +338,7 @@ $("pomo-start").addEventListener("click", async () => {
 });
 
 $("pomo-stop").addEventListener("click", () =>
-  run(() => withPassword((password) => send("stopPomodoro", { password })), t("msgPomodoroStopped"))
+  run(() => withUnlock((auth) => send("stopPomodoro", auth)), t("msgPomodoroStopped"))
 );
 
 // --- Password: each action is one dialog with exactly the fields it needs ---
@@ -232,7 +359,8 @@ $("set-password").addEventListener("click", () =>
         text: t("dlgSetPasswordText"),
         fields: newPasswordFields,
         submitLabel: t("btnSetPassword"),
-        action: (v) => (checkNew(v), send("setPassword", { newPassword: v.newPassword })),
+        // With the pause on, setting a password replaces it, so the pause runs first.
+        action: (v) => (checkNew(v), withUnlock((auth) => send("setPassword", { newPassword: v.newPassword, ...auth }))),
       }),
     t("msgPasswordSet")
   )
@@ -265,6 +393,174 @@ $("remove-password").addEventListener("click", () =>
     t("msgPasswordRemoved")
   )
 );
+
+// --- Pause lock ---
+$("pause-on").addEventListener("click", () => {
+  if (state.hasPassword && !confirm(t("confirmPauseReplaces"))) return;
+  run(() => withUnlock((auth) => send("setChallengeLock", { on: true, ...auth })), t("msgPauseOn"));
+});
+$("pause-off").addEventListener("click", () =>
+  run(() => withUnlock((auth) => send("setChallengeLock", { on: false, ...auth })), t("msgPauseOff"))
+);
+
+// --- Statistics ---
+async function refreshStats() {
+  const s = await send("getStats");
+  $("stat-focus").textContent = s.today.focusMin;
+  $("stat-sessions").textContent = s.today.sessions;
+  $("stat-blocked").textContent = s.today.blocked;
+  $("stat-streak").textContent = s.streak;
+  const max = Math.max(1, ...s.week.map((d) => d.focusMin));
+  $("stat-week").replaceChildren(
+    ...s.week.map((d) => {
+      const col = document.createElement("div");
+      col.className = "week-day";
+      col.title = t("statDayTitle", weekdayName(d.weekday), d.focusMin, d.sessions, d.blocked);
+      const bar = document.createElement("span");
+      bar.className = "week-bar";
+      bar.style.setProperty("--h", d.focusMin / max);
+      const num = document.createElement("span");
+      num.className = "week-num";
+      num.textContent = d.focusMin || "";
+      const label = document.createElement("span");
+      label.className = "week-label";
+      label.textContent = weekdayName(d.weekday);
+      col.append(num, bar, label);
+      return col;
+    })
+  );
+  const w = s.weekTotals;
+  $("stat-week").setAttribute("aria-label", t("statWeekTotal", w.focusMin, w.sessions, w.blocked));
+  $("stat-week-total").textContent = t("statWeekTotal", w.focusMin, w.sessions, w.blocked);
+  $("stat-top").replaceChildren(
+    ...s.topSites.map(({ host, count }) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = host;
+      const n = document.createElement("span");
+      n.className = "muted";
+      n.textContent = count;
+      li.append(name, n);
+      return li;
+    })
+  );
+  $("stat-top-empty").classList.toggle("hidden", s.topSites.length > 0);
+}
+
+$("stats-reset").addEventListener("click", async () => {
+  if (!confirm(t("confirmResetStats"))) return;
+  try {
+    await send("resetStats");
+    await refreshStats();
+    toast(t("msgStatsReset"));
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// A file download from the page itself: no downloads permission needed.
+$("export").addEventListener("click", async () => {
+  try {
+    const data = await send("exportData");
+    const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `heads-down-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+// --- Welcome (first install) ---
+// Ready-made groups for the blocklist. Paths block only part of a site.
+const PRESETS = [
+  ["presetSocial", ["facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com", "reddit.com", "vk.com", "threads.net", "pinterest.com"]],
+  ["presetVideo", ["youtube.com", "twitch.tv", "netflix.com", "kick.com", "rutube.ru"]],
+  ["presetShorts", ["youtube.com/shorts", "instagram.com/reels", "instagram.com/reel", "facebook.com/reel", "vk.com/clips"]],
+  ["presetNews", ["news.google.com", "news.ycombinator.com", "cnn.com", "bbc.com", "nytimes.com", "lenta.ru", "ria.ru"]],
+  ["presetShopping", ["amazon.com", "ebay.com", "aliexpress.com", "temu.com", "ozon.ru", "wildberries.ru"]],
+  ["presetGames", ["store.steampowered.com", "roblox.com", "epicgames.com", "chess.com", "lichess.org"]],
+  ["presetMessengers", ["web.telegram.org", "web.whatsapp.com", "discord.com", "messenger.com"]],
+  ["presetMemes", ["9gag.com", "imgur.com", "tumblr.com", "quora.com", "pikabu.ru", "dtf.ru"]],
+];
+
+// Each group: a checkbox, and a disclosure with every site it adds (outside the label, so
+// opening the list does not tick the box).
+const presetInputs = PRESETS.map(([key, sites]) => {
+  const chip = document.createElement("div");
+  chip.className = "chip";
+  const label = document.createElement("label");
+  label.className = "chip-label";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  const name = document.createElement("span");
+  name.textContent = t(key);
+  label.append(input, name);
+  const details = document.createElement("details");
+  details.className = "chip-sites";
+  const summary = document.createElement("summary");
+  summary.textContent = t("presetSites", sites.length);
+  const list = document.createElement("ul");
+  for (const site of sites) {
+    const li = document.createElement("li");
+    li.textContent = site;
+    list.append(li);
+  }
+  details.append(summary, list);
+  chip.append(label, details);
+  $("presets").append(chip);
+  return { input, sites };
+});
+
+const pickedSites = () => presetInputs.filter((p) => p.input.checked).flatMap((p) => p.sites);
+
+function closeWelcome() {
+  $("welcome").classList.add("hidden");
+  history.replaceState(null, "", location.pathname);
+}
+
+// Adding sites only tightens the rules, so it never asks for a password.
+async function addPicked() {
+  const sites = pickedSites();
+  if (!sites.length) return state;
+  state = await send("update", { patch: { blocklist: [...state.blocklist, ...sites] } });
+  mainForm.fill(state, { force: !mainForm.isDirty() });
+  renderStatus();
+  return state;
+}
+
+$("welcome-skip").addEventListener("click", closeWelcome);
+$("welcome-add").addEventListener("click", async () => {
+  if (!pickedSites().length) return toast(t("errPickPreset"), true);
+  try {
+    await addPicked();
+    toast(t("msgPresetsAdded"));
+    closeWelcome();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+$("welcome-pomodoro").addEventListener("click", async () => {
+  try {
+    await addPicked();
+    if (!state.blocklist.length) return toast(t("errPickPreset"), true);
+    // The first run blocks the main blocklist, which is what was just picked.
+    await send("savePomodoro", { config: { ...state.pomodoro, useMainRules: true } });
+    state = await send("startPomodoro");
+    pomoForm.fill(state, { force: true });
+    renderStatus();
+    toast(t("msgPomodoroStarted"));
+    closeWelcome();
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+if (location.hash === "#welcome") $("welcome").classList.remove("hidden");
 
 // --- Lock timer ---
 $("minutes").addEventListener("change", async () => {

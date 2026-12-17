@@ -101,3 +101,13 @@ test("normalizeDomain rejects abbreviated IPs even when path contains the full a
 test("timerActive rejects non-finite stored deadlines", () => {
   assert.equal(timerActive(Infinity, 1000), false);
 });
+
+// The URL parser accepts these in a host, but they match no real site, and in Chromium an invalid
+// requestDomains entry could make the browser reject the whole rule update.
+test("normalizeDomain rejects hosts with characters no real domain has", () => {
+  for (const bad of ["x.com,y.com", "*.*.x.com", "ex!ample.com", "a*b.com", "x.com$", "a~b.com"]) {
+    assert.equal(normalizeDomain(bad), "", bad);
+  }
+  assert.equal(normalizeDomain("my_host.example.com"), "my_host.example.com");
+  assert.equal(normalizeDomain("my-site.co.uk"), "my-site.co.uk");
+});

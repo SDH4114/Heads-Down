@@ -36,6 +36,7 @@ class Element {
     return event;
   }
   append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
   setAttribute() {}
   focus() {}
   select() {}
@@ -73,13 +74,18 @@ function load(page, onMessage, tabUrl = "https://example.com") {
     browser: { runtime: { sendMessage: onMessage, getURL: (p) => "moz-extension://ours/" + p },
       storage: { onChanged: { addListener() {} } }, tabs: { query: async () => [{ url: tabUrl }] } },
     setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}, confirm: () => true,
+    location: { hash: "", pathname: "/ui/" + page + ".html" }, history: { replaceState() {} }, Intl, crypto,
   });
+  for (const file of ["schedule.js", "challenge.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", file), "utf8"), ctx);
+  }
   vm.runInContext(ui("common.js"), ctx);
   vm.runInContext(ui(page + ".js"), ctx);
   return { ctx, elements, document };
 }
 
 const state = () => ({ enabled: false, mode: "blocklist", blocklist: [], allowlist: [], timerEnd: null,
+  alwaysList: [], schedule: { enabled: false, windows: [] }, scheduleEnd: null, blockNote: "", challengeLock: false,
   timerMinutes: 50, now: Date.now(), hasPassword: false, pomodoroStatus: null,
   pomodoro: { workMin: 25, shortMin: 5, longMin: 20, cycles: 4, useMainRules: false, blocklist: [] } });
 
@@ -136,6 +142,29 @@ test("password dialog cannot be dismissed while its action is pending", async ()
   pending.resolve({ saved: true });
   await submitting;
   assert.equal((await result).saved, true);
+});
+
+test("a double click on Save sends one update", async () => {
+  const saved = state();
+  const pending = deferred();
+  let updates = 0;
+  const { elements: el } = load("options", async (msg) => {
+    if (msg.type === "update") {
+      updates++;
+      await pending.promise;
+      saved.blocklist = ["first.com"];
+    }
+    return { ok: true, state: saved };
+  });
+  await flush();
+  el.blocklist.value = "first.com";
+  const first = el.save.fire("click");
+  await flush();
+  const second = el.save.fire("click");
+  await flush();
+  pending.resolve();
+  await Promise.all([first, second]);
+  assert.equal(updates, 1);
 });
 
 test("Pomodoro does not start with stale settings when edited during its pre-start save", async () => {
@@ -197,4 +226,112 @@ test("options refreshes an untouched timer duration and preserves pending input"
   saved = { ...saved, timerMinutes: 10 };
   await ctx.refresh();
   assert.equal(el.minutes.value, "35");
+});
+
+test("pause dialog: Continue waits for the retyped phrase, pasting is blocked", async () => {
+  const sent = [];
+  const { ctx, document } = load("popup", async (msg) => {
+    sent.push(msg);
+    if (msg.type === "startChallenge") {
+      return { ok: true, state: { id: "c1", phrase: "apple river", readyAt: Date.now() + 120000, now: Date.now() } };
+    }
+    if (msg.type === "stopPomodoro" && !msg.unlock) return { ok: false, error: "Pause first", code: "errChallengeRequired" };
+    return { ok: true, state: state() };
+  });
+  await flush();
+  const result = ctx.withUnlock((auth) => ctx.send("stopPomodoro", auth));
+  await flush();
+  const form = document.body.children.at(-1).children[0];
+  const phrase = form.children.find((c) => c.className === "pause").children[0];
+  assert.equal(phrase.textContent, "apple river");
+  const input = form.children.find((c) => c.className === "field").children[1];
+  const submit = form.children.at(-1).children[1];
+  assert.equal(submit.disabled, true);
+  assert.equal((await input.fire("paste")).defaultPrevented, true);
+  input.value = "Apple  RIVER ";
+  await input.fire("input");
+  assert.equal(submit.disabled, false);
+  await form.fire("submit");
+  assert.ok(await result);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1).unlock)), { id: "c1", text: "Apple  RIVER " });
+});
+
+test("options saves a new schedule range with the main settings", async () => {
+  const saved = state();
+  let patch = null;
+  const { elements: el } = load("options", async (msg) => {
+    if (msg.type === "update") patch = msg.patch;
+    return { ok: true, state: saved };
+  });
+  await flush();
+  await el["schedule-add"].fire("click");
+  assert.equal(el.savebar.classList.contains("hidden"), false);
+  await el.save.fire("click");
+  assert.deepEqual(JSON.parse(JSON.stringify(patch)), {
+    schedule: { enabled: true, windows: [{ days: [1, 2, 3, 4, 5], start: 540, end: 1020 }] },
+  });
+});
+
+test("welcome adds the picked groups to the blocklist without a password", async () => {
+  const saved = state();
+  let patch = null;
+  const { elements: el } = load("options", async (msg) => {
+    if (msg.type === "update") {
+      patch = msg.patch;
+      saved.blocklist = msg.patch.blocklist;
+    }
+    return { ok: true, state: saved };
+  });
+  await flush();
+  const shorts = el.presets.children[2]; // "Shorts and Reels only"
+  shorts.children[0].children[0].checked = true;
+  const listed = shorts.children[1].children[1].children.map((li) => li.textContent);
+  assert.ok(listed.includes("youtube.com/shorts"), "every site of the group is listed");
+  await el["welcome-add"].fire("click");
+  assert.ok(patch.blocklist.includes("youtube.com/shorts"));
+  assert.equal(patch.password, undefined);
+  assert.equal(el.welcome.classList.contains("hidden"), true);
+});
+
+test("a saved schedule with Sunday leaves nothing unsaved", async () => {
+  const saved = state();
+  const { elements: el } = load("options", async (msg) => {
+    if (msg.type === "update") saved.schedule = { enabled: true, windows: [{ days: [0, 1], start: 540, end: 1020 }] };
+    return { ok: true, state: saved };
+  });
+  await flush();
+  await el["schedule-add"].fire("click");
+  const row = el["schedule-rows"].children[0];
+  const days = row.children[0].children.map((label) => label.children[0]);
+  days.forEach((d) => (d.checked = false));
+  days[0].checked = true; // Monday
+  days[6].checked = true; // Sunday
+  await el.save.fire("click");
+  assert.equal(el.savebar.classList.contains("hidden"), true);
+});
+
+test("schedule rows, Remove included, are disabled during a lock timer", async () => {
+  const saved = { ...state(), timerEnd: Date.now() + 60000,
+    schedule: { enabled: true, windows: [{ days: [1], start: 540, end: 1020 }] } };
+  const { elements: el } = load("options", async () => ({ ok: true, state: saved }));
+  await flush();
+  const row = el["schedule-rows"].children[0];
+  const remove = row.children.at(-1);
+  assert.equal(remove.disabled, true);
+  assert.equal(row.children[1].disabled, true);
+});
+
+test("pause dialog: after the wait, Continue submits an empty field", async () => {
+  const { ctx, document } = load("popup", async (msg) => {
+    if (msg.type === "startChallenge") return { ok: true, state: { id: "c1", phrase: "a b", readyAt: Date.now() - 1, now: Date.now() } };
+    if (msg.type === "update" && !msg.unlock) return { ok: false, error: "Pause first", code: "errChallengeRequired" };
+    return { ok: true, state: state() };
+  });
+  await flush();
+  ctx.withUnlock((auth) => ctx.send("update", auth));
+  await flush();
+  const form = document.body.children.at(-1).children[0];
+  const input = form.children.find((c) => c.className === "field").children[1];
+  assert.equal(input.required, false, "native validation would block the empty field");
+  assert.equal(form.children.at(-1).children[1].disabled, false);
 });
