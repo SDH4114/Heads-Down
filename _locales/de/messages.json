@@ -1,6 +1,6 @@
 {
   "extName": { "message": "Heads Down" },
-  "extDescription": { "message": "Blockiert ablenkende Websites per Liste, Zeitplan oder Pomodoro, zeigt Arbeitsstatistiken und schützt Einstellungen mit Passwort oder Pause." },
+  "extDescription": { "message": "Blockiert ablenkende Websites per Liste, Zeitplan oder Pomodoro, zeigt Arbeitsstatistiken und schützt mit Passwort oder Pause." },
 
   "notifyWork": { "message": "Arbeit: $1 Min. Ablenkende Websites sind blockiert." },
   "notifyBreak": { "message": "Pause: $1 Min. Websites sind offen." },

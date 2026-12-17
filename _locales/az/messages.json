@@ -1,6 +1,6 @@
 {
   "extName": { "message": "Heads Down" },
-  "extDescription": { "message": "Diqqəti yayındıran saytları siyahı, cədvəl və ya Pomodoro ilə bloklayır, iş statistikanızı göstərir və parol və ya fasilə ilə qoruyur." },
+  "extDescription": { "message": "Diqqəti yayındıran saytları siyahı, cədvəl və ya Pomodoro ilə bloklayır, iş statistikasını göstərir, parol və ya fasilə ilə qoruyur." },
 
   "notifyWork": { "message": "İş: $1 dəq. Diqqəti yayındıran saytlar bloklandı." },
   "notifyBreak": { "message": "Fasilə: $1 dəq. Saytlar açıqdır." },

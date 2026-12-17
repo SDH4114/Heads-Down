@@ -92,3 +92,11 @@ test("manifest strings are localized", () => {
     for (const l of LOCALES) assert.ok(messages[l][key], `${l}:${key}`);
   }
 });
+
+// Chrome rejects a manifest description over 132 characters, localized values included.
+test("extension name and description fit the Chrome manifest limits", () => {
+  for (const l of LOCALES) {
+    assert.ok([...messages[l].extName.message].length <= 75, `${l}: extName`);
+    assert.ok([...messages[l].extDescription.message].length <= 132, `${l}: extDescription`);
+  }
+});

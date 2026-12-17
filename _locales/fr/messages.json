@@ -1,6 +1,6 @@
 {
   "extName": { "message": "Heads Down" },
-  "extDescription": { "message": "Bloque les sites distrayants par liste, planning ou Pomodoro, affiche vos statistiques et protège les réglages par mot de passe ou pause." },
+  "extDescription": { "message": "Bloque les sites distrayants par liste, planning ou Pomodoro, affiche vos statistiques et protège par mot de passe ou pause." },
 
   "notifyWork": { "message": "Travail : $1 min. Les sites distrayants sont bloqués." },
   "notifyBreak": { "message": "Pause : $1 min. Les sites sont ouverts." },
